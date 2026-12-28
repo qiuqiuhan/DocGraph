@@ -40,14 +40,14 @@ function extOf(d: Doc) {
   return String(d.ext || '').replace(/^\./, '').toLowerCase()
 }
 
-export default function Documents() {
+// all = true 时是「全部文档」独立页：不折叠、不显示上传区与环形图，只列全部记录
+export default function Documents({ all = false }: { all?: boolean }) {
   const [docs, setDocs] = useState<Doc[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const [expanded, setExpanded] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
@@ -121,7 +121,7 @@ export default function Documents() {
   const rest = Math.max(0, docs.length - done - running)
   const totalChars = docs.reduce((s, d) => s + (d.char_count || 0), 0)
   const latestTime = docs.reduce((m, d) => (String(d.updated_at || '') > m ? String(d.updated_at) : m), '')
-  const shown = expanded ? docs : docs.slice(0, VISIBLE_LIMIT)
+  const shown = all ? docs : docs.slice(0, VISIBLE_LIMIT)
   const restCount = Math.max(0, docs.length - VISIBLE_LIMIT)
 
   // 环形图：已完成 / 处理中 / 未完成 三段；没有文档时是一整圈灰
@@ -136,10 +136,25 @@ export default function Documents() {
     <div className="page doc-page">
       <div className="page-head">
         <div>
-          <h1>文档库</h1>
-          <p className="page-sub">
-            上传需求文档，AI 拆出角色、功能、流程、状态、字段与疑点；图上任一节点都能点回原文核对。
-          </p>
+          {all ? (
+            <>
+              <button className="page-back" onClick={() => (window.location.hash = '#/')}>
+                <span aria-hidden="true">←</span> 文档库
+              </button>
+              <h1>全部文档</h1>
+              <p className="page-sub">
+                共 {docs.length} 份文档 · 正文 {fmtChars(totalChars)} · 已完成 {done} 份
+                {latestTime ? ` · 最近更新 ${fmtTime(latestTime)}` : ''}
+              </p>
+            </>
+          ) : (
+            <>
+              <h1>文档库</h1>
+              <p className="page-sub">
+                上传需求文档，AI 拆出角色、功能、流程、状态、字段与疑点；图上任一节点都能点回原文核对。
+              </p>
+            </>
+          )}
         </div>
         <button className="btn primary lg" disabled={uploading} onClick={() => fileRef.current?.click()}>
           {uploading ? '上传中…' : '＋ 上传文档'}
@@ -171,9 +186,10 @@ export default function Documents() {
         </div>
       )}
 
-      <div className="doc-top">
-        <div
-          className={dragging ? 'dropzone dragging' : 'dropzone'}
+      {!all && (
+        <div className="doc-top">
+          <div
+            className={dragging ? 'dropzone dragging' : 'dropzone'}
           onDragOver={(e) => {
             e.preventDefault()
             setDragging(true)
@@ -231,7 +247,8 @@ export default function Documents() {
             </div>
           </div>
         </div>
-      </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="empty-state">
@@ -256,10 +273,10 @@ export default function Documents() {
       ) : (
         <div className="card table-card">
           <div className="card-head">
-            <h2>全部文档</h2>
+            <h2>{all ? '文档列表' : '全部文档'}</h2>
             <span className="count">{docs.length}</span>
             <span className="card-hint">
-              {restCount > 0 && !expanded ? `仅显示最近 ${VISIBLE_LIMIT} 份` : '单文件 ≤ 20MB · 正文 ≤ 5 万字'}
+              {restCount > 0 && !all ? `仅显示最近 ${VISIBLE_LIMIT} 份` : '单文件 ≤ 20MB · 正文 ≤ 5 万字'}
             </span>
           </div>
           <table className="table doc-table">
@@ -313,26 +330,19 @@ export default function Documents() {
               ))}
             </tbody>
           </table>
-          {/* 卡片底部常驻一条操作栏：还有没展开的文档就给「查看全部文档」，全都在列表里就给上传入口 */}
+          {/* 卡片底部常驻一条操作栏：还有没列出的文档就跳「全部文档」页，全都在列表里就给上传入口 */}
           <div className="table-foot">
             <span>
-              {restCount > 0
-                ? expanded
-                  ? `已展开全部 ${docs.length} 份文档`
-                  : `共 ${docs.length} 份文档，当前显示最近 ${VISIBLE_LIMIT} 份`
+              {restCount > 0 && !all
+                ? `共 ${docs.length} 份文档，当前显示最近 ${VISIBLE_LIMIT} 份`
                 : `共 ${docs.length} 份文档，已全部显示`}
             </span>
-            {restCount > 0 ? (
-              <button
-                type="button"
-                className="foot-action"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((v) => !v)}
-              >
-                {expanded ? `收起，只看最近 ${VISIBLE_LIMIT} 份` : `查看全部文档（${docs.length}）`}
+            {restCount > 0 && !all ? (
+              <button type="button" className="foot-action" onClick={() => (window.location.hash = '#/all')}>
+                {`查看全部文档（${docs.length}）`}
                 <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
                   <path
-                    d={expanded ? 'M2.5 7.5 6 4l3.5 3.5' : 'M2.5 4.5 6 8l3.5-3.5'}
+                    d="M4.5 2.5 8 6l-3.5 3.5"
                     stroke="currentColor"
                     strokeWidth="1.6"
                     strokeLinecap="round"
@@ -364,3 +374,5 @@ export default function Documents() {
     </div>
   )
 }
+
+

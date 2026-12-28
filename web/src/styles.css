@@ -408,6 +408,29 @@ select:focus-visible,
   min-width: 0;
 }
 
+/* 「全部文档」这类二级页左上角的返回链接 */
+.page-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin: 0 0 6px -4px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.page-back:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 .page-head h1 {
   font-size: 30px;
   font-weight: 700;
@@ -3247,6 +3270,7 @@ select:focus {
     max-width: 90vw;
   }
 }
+
 
 
 

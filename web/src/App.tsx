@@ -5,7 +5,7 @@ import Workbench from './pages/Workbench'
 import { api } from './api'
 import { applyTheme, readTheme, watchSystemTheme, type ThemeMode } from './theme'
 
-type Route = { name: 'docs' } | { name: 'settings' } | { name: 'doc'; id: number }
+type Route = { name: 'docs' } | { name: 'all' } | { name: 'settings' } | { name: 'doc'; id: number }
 
 const THEME_ICON: Record<ThemeMode, string> = { light: '☀', dark: '☾', system: '◐' }
 const THEME_LABEL: Record<ThemeMode, string> = { light: '浅色', dark: '深色', system: '跟随系统' }
@@ -17,6 +17,7 @@ function parseRoute(): Route {
     const id = Number(h.slice(5))
     if (Number.isFinite(id) && id > 0) return { name: 'doc', id }
   }
+  if (h === '/all') return { name: 'all' }
   if (h === '/settings') return { name: 'settings' }
   return { name: 'docs' }
 }
@@ -137,6 +138,7 @@ export default function App() {
 
       <main key={routeKey} className={route.name === 'doc' ? 'main main-flush' : 'main'}>
         {route.name === 'docs' && <Documents />}
+        {route.name === 'all' && <Documents all />}
         {route.name === 'settings' && <Settings />}
         {route.name === 'doc' && <Workbench docId={route.id} />}
       </main>
