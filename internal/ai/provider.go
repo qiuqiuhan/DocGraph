@@ -54,11 +54,14 @@ func NewClient(settings map[string]string) (*Client, error) {
 	}
 	switch provider {
 	case "deepseek":
+		// 这里的 “deepseek” 实际是「云端 OpenAI 兼容」分支：任何 /v1/chat/completions 服务都能填进来，
+		// 官方 DeepSeek、通义、智谱、豆包方舟、自建网关都走同一段代码。
 		c.BaseURL = strings.TrimRight(settings[store.KeyDeepSeekBaseURL], "/")
 		c.APIKey = settings[store.KeyDeepSeekAPIKey]
 		c.Model = settings[store.KeyDeepSeekModel]
-		if c.APIKey == "" {
-			return nil, &Error{Kind: "config", Msg: "尚未填写 DeepSeek API Key"}
+		// 只有官方端点强制要求 Key；自建网关/本地中转允许不校验 Key
+		if c.APIKey == "" && strings.Contains(strings.ToLower(c.BaseURL), "deepseek.com") {
+			return nil, &Error{Kind: "config", Msg: "尚未填写该服务的 API Key"}
 		}
 	case "ollama":
 		base := strings.TrimRight(settings[store.KeyOllamaBaseURL], "/")

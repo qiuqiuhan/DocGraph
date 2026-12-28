@@ -86,17 +86,21 @@ func (h *Handler) TestSettings(c *gin.Context) {
 	switch all[store.KeyProvider] {
 	case "deepseek":
 		key := all[store.KeyDeepSeekAPIKey]
-		if key == "" {
-			fail(c, http.StatusBadRequest, CodeModelConfig, "尚未填写 DeepSeek API Key")
+		base := strings.TrimRight(all[store.KeyDeepSeekBaseURL], "/")
+		// 官方 DeepSeek 必须带 Key；自建网关/中转允许不校验 Key，这里就不拦
+		if key == "" && strings.Contains(strings.ToLower(base), "deepseek.com") {
+			fail(c, http.StatusBadRequest, CodeModelConfig, "尚未填写该服务的 API Key")
 			return
 		}
-		url := strings.TrimRight(all[store.KeyDeepSeekBaseURL], "/") + "/models"
+		url := base + "/models"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			fail(c, http.StatusBadRequest, CodeModelConfig, "Base URL 非法: "+err.Error())
 			return
 		}
-		req.Header.Set("Authorization", "Bearer "+key)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 		body, err := doProbe(req)
 		if err != nil {
 			failByProbeError(c, err, key)
@@ -138,7 +142,7 @@ func failByProbeError(c *gin.Context, err error, key string) {
 		switch se.Code {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			fail(c, http.StatusBadGateway, CodeModelAuth,
-				fmt.Sprintf("API Key 无效或已失效（%s）。请确认 Key 从 platform.deepseek.com 复制完整、未过期、且账户有余额。上游原文：%s", masked, truncate(se.Body, 300)))
+				fmt.Sprintf("API Key 无效或已失效（%s）。请确认 Key 复制完整、未过期，且账户有余额与对应模型的权限。上游原文：%s", masked, truncate(se.Body, 300)))
 			return
 		case http.StatusNotFound:
 			fail(c, http.StatusBadGateway, CodeModelConfig, "Base URL 不正确（404）："+truncate(se.Body, 300))
@@ -147,7 +151,7 @@ func failByProbeError(c *gin.Context, err error, key string) {
 			fail(c, http.StatusBadGateway, CodeModelTimeout, "请求被限流（429），请稍后重试："+truncate(se.Body, 300))
 			return
 		case http.StatusPaymentRequired:
-			fail(c, http.StatusBadGateway, CodeModelAuth, "账户余额不足（402），请先在 DeepSeek 控制台充值。上游原文："+truncate(se.Body, 300))
+			fail(c, http.StatusBadGateway, CodeModelAuth, "账户余额不足（402），请先在对应服务商的控制台充值。上游原文："+truncate(se.Body, 300))
 			return
 		}
 		if se.Code >= 500 {

@@ -5,6 +5,103 @@ type Provider = 'deepseek' | 'ollama'
 
 type ModelItem = { id: string; name: string; context_window?: number; max_output_tokens?: number }
 
+// 预设只决定「一组默认值 + 提示文案」，真正起作用的永远是下面三个字段（Base URL / Key / 模型名），
+// 所以任何 OpenAI 兼容服务都能用，包括自建网关 —— 不需要改后端就能接。
+type Preset = {
+  id: string
+  label: string
+  local: boolean
+  base: string
+  model: string
+  keyHint: string
+  note: string
+}
+
+const PRESETS: Preset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek 官方',
+    local: false,
+    base: 'https://api.deepseek.com',
+    model: 'deepseek-chat',
+    keyHint: '在 platform.deepseek.com →「API Keys」新建并复制完整 Key；保存后这里只显示掩码，属正常现象。',
+    note: '调用 DeepSeek 官方 OpenAI 兼容接口，只发送待分析的文本切片；未配置 Key 时分析直接报「模型未配置」，不会产出任何编造内容。',
+  },
+  {
+    id: 'dashscope',
+    label: '通义千问（阿里云百炼）',
+    local: false,
+    base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    keyHint: '在百炼控制台的「API-KEY」页复制；Base URL 走兼容模式，结尾的 /v1 不要删。',
+    note: '阿里云百炼的 OpenAI 兼容端点，模型名如 qwen-plus / qwen-max / qwen3-coder-plus。',
+  },
+  {
+    id: 'zhipu',
+    label: '智谱 GLM',
+    local: false,
+    base: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-plus',
+    keyHint: '在 bigmodel.cn 的「API Keys」页复制；智谱的路径是 /api/paas/v4，不是 /v1。',
+    note: '智谱开放平台的对话接口，模型名如 glm-4-plus / glm-4-air / glm-4.6。',
+  },
+  {
+    id: 'moonshot',
+    label: 'Kimi（月之暗面）',
+    local: false,
+    base: 'https://api.moonshot.cn/v1',
+    model: 'kimi-latest',
+    keyHint: '在 platform.moonshot.cn 的「API Key 管理」页复制。',
+    note: '月之暗面的 OpenAI 兼容接口，长文档场景可用 kimi-latest 或 moonshot-v1-128k。',
+  },
+  {
+    id: 'doubao',
+    label: '豆包（火山方舟）',
+    local: false,
+    base: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-seed-1-6-250615',
+    keyHint: '在火山方舟控制台的「API Key 管理」页复制；模型名既可填模型 ID，也可填推理接入点 ID（ep- 开头）。',
+    note: '火山方舟的 OpenAI 兼容接口，路径为 /api/v3；模型名以控制台里的「模型 ID / 接入点 ID」为准。',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    local: false,
+    base: 'https://api.openai.com/v1',
+    model: 'gpt-4.1-mini',
+    keyHint: '在 platform.openai.com 的「API keys」页复制；国内网络需要自备代理或中转。',
+    note: 'OpenAI 官方接口；国内直连通常不通，可改用下方「其他兼容服务」填中转地址。',
+  },
+  {
+    id: 'custom',
+    label: '其他 OpenAI 兼容服务 / 自建网关',
+    local: false,
+    base: '',
+    model: '',
+    keyHint: '任何提供 /v1/chat/completions 的服务都行：填完整 Base URL（一般以 /v1 结尾）与模型名；网关不校验 Key 时可以留空。',
+    note: '自建网关、vLLM、One-API、LM Studio、公司内网中转都走这一项：地址和模型名手填，不做任何限制。',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama 本地',
+    local: true,
+    base: 'http://127.0.0.1:11434',
+    model: 'qwen2.5:7b',
+    keyHint: '',
+    note: '调用本机 Ollama 服务，请求不出本机；需先启动 ollama 并拉取指令模型（建议 ≥ 7B）。',
+  },
+]
+
+const PRESET_BY_ID: Record<string, Preset> = Object.fromEntries(PRESETS.map((p) => [p.id, p]))
+
+// 老配置里没有 model.preset，就按 Base URL 反推一个，保证下拉框显示的是「你实际在用的那家」。
+function guessPreset(provider: Provider, base: string) {
+  if (provider === 'ollama') return 'ollama'
+  const norm = (s: string) => s.trim().replace(/\/+$/, '').toLowerCase()
+  const hit = PRESETS.find((p) => !p.local && p.base && norm(p.base) === norm(base))
+  return hit ? hit.id : 'custom'
+}
+
 function fmtCtx(n?: number) {
   if (!n) return ''
   if (n >= 1000000) return `${Math.round(n / 1048576)}M`
@@ -12,7 +109,7 @@ function fmtCtx(n?: number) {
 }
 
 export default function Settings() {
-  const [provider, setProvider] = useState<Provider>('deepseek')
+  const [preset, setPreset] = useState('deepseek')
   const [deepseekBase, setDeepseekBase] = useState('')
   const [deepseekKey, setDeepseekKey] = useState('')
   const [deepseekModel, setDeepseekModel] = useState('')
@@ -31,12 +128,14 @@ export default function Settings() {
     api
       .settings()
       .then((s) => {
-        setProvider((s['model.provider'] as Provider) || 'deepseek')
+        const p = (s['model.provider'] as Provider) || 'deepseek'
         setDeepseekBase(s['deepseek.base_url'] || '')
         setDeepseekKey(s['deepseek.api_key'] || '')
         setDeepseekModel(s['deepseek.model'] || '')
         setOllamaBase(s['ollama.base_url'] || '')
         setOllamaModel(s['ollama.model'] || '')
+        const saved = s['model.preset'] || ''
+        setPreset(saved && PRESET_BY_ID[saved] ? saved : guessPreset(p, s['deepseek.base_url'] || ''))
         setKeySet(s['deepseek.api_key_set'] === 'true' || s['deepseek.api_key_set'] === true)
       })
       .catch((e) => setMsg({ type: 'err', text: e.message }))
@@ -72,9 +171,33 @@ export default function Settings() {
     }
   }
 
+  // 切换预设只做「填默认值」，不锁死任何字段：用户随后可以任意改地址、改模型名。
+  function pickPreset(id: string) {
+    const p = PRESET_BY_ID[id]
+    setPreset(id)
+    setModels([])
+    setMErr('')
+    if (!p) return
+    if (p.local) {
+      setOllamaBase(p.base)
+      setOllamaModel(p.model)
+      return
+    }
+    // 自定义项不清空已有内容，避免把用户手填的网关地址冲掉
+    if (id === 'custom') return
+    setDeepseekBase(p.base)
+    setDeepseekModel(p.model)
+  }
+
+  const current = PRESET_BY_ID[preset] || PRESET_BY_ID.custom
+  const provider: Provider = current.local ? 'ollama' : 'deepseek'
+  const baseUrl = provider === 'deepseek' ? deepseekBase : ollamaBase
+  const modelName = provider === 'deepseek' ? deepseekModel : ollamaModel
+
   function payload() {
     return {
       'model.provider': provider,
+      'model.preset': preset,
       'deepseek.base_url': deepseekBase,
       'deepseek.api_key': deepseekKey,
       'deepseek.model': deepseekModel,
@@ -116,9 +239,8 @@ export default function Settings() {
   }
 
   const port = window.location.port || '8765'
-  const providerName = provider === 'deepseek' ? 'DeepSeek 云端' : 'Ollama 本地'
-  const baseUrl = provider === 'deepseek' ? deepseekBase : ollamaBase
-  const modelName = provider === 'deepseek' ? deepseekModel : ollamaModel
+  const clouds = PRESETS.filter((p) => !p.local)
+  const locals = PRESETS.filter((p) => p.local)
 
   return (
     <div className="page settings-page">
@@ -137,52 +259,57 @@ export default function Settings() {
             <div className="set-head">
               <div>
                 <h2>模型提供方</h2>
-                <p className="set-desc">
-                  {provider === 'deepseek'
-                    ? '调用 DeepSeek 官方 API，只发送待分析的文本切片；未配置 Key 时分析直接报「模型未配置」，不会产出任何编造内容。'
-                    : '调用本机 Ollama 服务，请求不出本机；需先启动 ollama 并拉取指令模型（建议 ≥ 7B）。'}
-                </p>
+                <p className="set-desc">{current.note}</p>
               </div>
-              <div className="segmented">
-                {(['deepseek', 'ollama'] as Provider[]).map((p) => (
-                  <button
-                    key={p}
-                    className={provider === p ? 'seg active' : 'seg'}
-                    onClick={() => {
-                      setProvider(p)
-                      setModels([])
-                      setMErr('')
-                    }}
-                    type="button"
-                  >
-                    {p === 'deepseek' ? 'DeepSeek' : 'Ollama 本地'}
-                  </button>
-                ))}
-              </div>
+              <label className="set-provider">
+                <span>供应商</span>
+                <select value={preset} onChange={(e) => pickPreset(e.target.value)}>
+                  <optgroup label="云端（OpenAI 兼容）">
+                    {clouds.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="本地">
+                    {locals.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </label>
             </div>
 
             <div className="set-divider" />
 
-            {provider === 'deepseek' ? (
-              <div className="set-form">
-                <label className="set-field">
-                  <span>Base URL</span>
-                  <input
-                    value={deepseekBase}
-                    onChange={(e) => setDeepseekBase(e.target.value)}
-                    placeholder="https://api.deepseek.com"
-                  />
+            <div className="set-form">
+              <label className="set-field">
+                <span>{provider === 'ollama' ? '服务地址' : 'Base URL'}</span>
+                <input
+                  value={baseUrl}
+                  onChange={(e) => (provider === 'ollama' ? setOllamaBase(e.target.value) : setDeepseekBase(e.target.value))}
+                  placeholder={current.base || 'https://your-gateway/v1'}
+                />
+              </label>
+              <label className="set-field">
+                <span>
+                  模型名 <i className="tag">可自定义</i>
+                </span>
+                <input
+                  value={modelName}
+                  onChange={(e) => (provider === 'ollama' ? setOllamaModel(e.target.value) : setDeepseekModel(e.target.value))}
+                  placeholder={current.model || '任意模型 ID，如 my-model-32b'}
+                />
+              </label>
+              {provider === 'ollama' ? (
+                <label className="set-field wide">
+                  <span>模型准备</span>
+                  <input value={`ollama pull ${ollamaModel || 'qwen2.5:7b'}`} readOnly onFocus={(e) => e.currentTarget.select()} />
+                  <em>先在本机拉取模型再回到这里保存；服务地址默认 127.0.0.1:11434，不需要 Key。</em>
                 </label>
-                <label className="set-field">
-                  <span>
-                    模型名 <i className="tag">可自定义</i>
-                  </span>
-                  <input
-                    value={deepseekModel}
-                    onChange={(e) => setDeepseekModel(e.target.value)}
-                    placeholder="deepseek-flash"
-                  />
-                </label>
+              ) : (
                 <label className="set-field wide">
                   <span>
                     API Key
@@ -194,39 +321,13 @@ export default function Settings() {
                     type="password"
                     value={deepseekKey}
                     onChange={(e) => setDeepseekKey(e.target.value)}
-                    placeholder={keySet ? '已保存，留空掩码即不修改' : 'sk-...'}
+                    placeholder={keySet ? '已保存，留空掩码即不修改' : preset === 'custom' ? '可留空（网关不校验时）' : 'sk-...'}
                     autoComplete="off"
                   />
-                  <em>从 platform.deepseek.com 的「API Keys」页复制完整 Key；保存后此处只显示掩码，属正常现象。</em>
+                  <em>{current.keyHint}</em>
                 </label>
-              </div>
-            ) : (
-              <div className="set-form">
-                <label className="set-field">
-                  <span>服务地址</span>
-                  <input
-                    value={ollamaBase}
-                    onChange={(e) => setOllamaBase(e.target.value)}
-                    placeholder="http://127.0.0.1:11434"
-                  />
-                </label>
-                <label className="set-field">
-                  <span>
-                    模型名 <i className="tag">可自定义</i>
-                  </span>
-                  <input
-                    value={ollamaModel}
-                    onChange={(e) => setOllamaModel(e.target.value)}
-                    placeholder="qwen2.5:7b"
-                  />
-                </label>
-                <label className="set-field wide">
-                  <span>模型准备</span>
-                  <input value="ollama pull qwen2.5:7b" readOnly onFocus={(e) => e.currentTarget.select()} />
-                  <em>先在本机拉取模型再回到这里保存；服务地址默认 127.0.0.1:11434，不需要 Key。</em>
-                </label>
-              </div>
-            )}
+              )}
+            </div>
 
             {msg && (
               <div className={msg.type === 'ok' ? 'banner info set-banner' : 'banner error set-banner'}>
@@ -255,11 +356,11 @@ export default function Settings() {
             <div className="kv-list">
               <div>
                 <span>提供方</span>
-                <b>{providerName}</b>
+                <b>{current.label}</b>
               </div>
               <div>
                 <span>API Key</span>
-                <b>{keySet ? '已配置' : '未配置'}</b>
+                <b>{provider === 'ollama' ? '不需要' : keySet ? '已配置' : '未配置'}</b>
               </div>
               <div>
                 <span>接口地址</span>
@@ -306,10 +407,10 @@ export default function Settings() {
             <h2>连接不上怎么办</h2>
             <ul className="tip-list">
               <li>先点「保存并测试连接」，它会自动重试 3 次再报错。</li>
+              <li>报 404：Base URL 不对。各家路径不一样 —— DeepSeek 是根路径、智谱是 <code>/api/paas/v4</code>、豆包是 <code>/api/v3</code>，其余多为 <code>/v1</code>。</li>
+              <li>报 401 / 403：Key 复制不完整、已过期，或该 Key 没有这个模型的权限。</li>
+              <li>报模型不存在：点「刷新可用模型」看清单，或检查模型名拼写；Ollama 需先 <code>ollama pull</code>。</li>
               <li>报 TLS 握手 / EOF：多是线路抖动或代理干扰，换网络或开关代理后重试。</li>
-              <li>报 401：Key 复制不完整、已过期或账户没余额。</li>
-              <li>报模型不存在：点「刷新可用模型」看当前 Key / 本机实际可用的清单，或检查模型名拼写；Ollama 需先 <code>ollama pull</code>。</li>
-              <li>本机 Ollama 连不上：确认 <code>ollama serve</code> 在跑，地址默认 <code>http://127.0.0.1:11434</code>。</li>
             </ul>
           </section>
         </div>
@@ -328,7 +429,7 @@ export default function Settings() {
                 <p className="models-empty">
                   {mLoading
                     ? '正在读取当前配置可用的模型清单…'
-                    : keySet || provider === 'ollama'
+                    : provider === 'ollama' || keySet
                       ? '还没有取到清单，点右侧「刷新可用模型」；也可以直接在「模型名」里手填。'
                       : '尚未配置 API Key，配好 Key 后可以拉取清单；也可以直接在「模型名」里手填。'}
                 </p>
@@ -346,7 +447,7 @@ export default function Settings() {
                             }`
                           : '点击填入模型名'
                       }
-                      onClick={() => (provider === 'deepseek' ? setDeepseekModel(m.id) : setOllamaModel(m.id))}
+                      onClick={() => (provider === 'ollama' ? setOllamaModel(m.id) : setDeepseekModel(m.id))}
                     >
                       {m.id}
                       {m.context_window ? <span className="chip-ctx">{fmtCtx(m.context_window)}</span> : null}
@@ -362,7 +463,7 @@ export default function Settings() {
 
             <p className="models-note">
               {provider === 'deepseek'
-                ? '清单来自当前 Key 在 DeepSeek /models 的返回，只作参考 —— 模型名可以手填任意 ID，自建网关或代理转发的模型同样适用。'
+                ? '清单来自当前 Base URL 的 /models 返回，只作参考 —— 模型名可以手填任意 ID，自建网关、One-API、vLLM 转发的模型同样适用。'
                 : '清单来自本机 Ollama /api/tags，同样可以手填任意已拉取的模型名。'}
             </p>
           </section>

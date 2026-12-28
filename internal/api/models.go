@@ -32,17 +32,19 @@ func (h *Handler) ListModels(c *gin.Context) {
 	switch all[store.KeyProvider] {
 	case "deepseek":
 		key := all[store.KeyDeepSeekAPIKey]
-		if key == "" {
-			fail(c, http.StatusBadRequest, CodeModelConfig, "尚未填写 DeepSeek API Key")
+		base := strings.TrimRight(all[store.KeyDeepSeekBaseURL], "/")
+		if key == "" && strings.Contains(strings.ToLower(base), "deepseek.com") {
+			fail(c, http.StatusBadRequest, CodeModelConfig, "尚未填写该服务的 API Key")
 			return
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-			strings.TrimRight(all[store.KeyDeepSeekBaseURL], "/")+"/models", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 		if err != nil {
 			fail(c, http.StatusBadRequest, CodeModelConfig, "Base URL 非法: "+err.Error())
 			return
 		}
-		req.Header.Set("Authorization", "Bearer "+key)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 		body, err := doProbe(req)
 		if err != nil {
 			failByProbeError(c, err, key)

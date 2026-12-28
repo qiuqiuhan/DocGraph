@@ -8,7 +8,8 @@ import (
 
 // 设置项的默认值与键名集中定义，避免前后端各写一套字符串。
 const (
-	KeyProvider        = "model.provider" // deepseek | ollama
+	KeyProvider        = "model.provider" // deepseek（云端 OpenAI 兼容）| ollama（本地）
+	KeyPreset          = "model.preset"   // 界面上的供应商预设，仅用于回显默认值
 	KeyDeepSeekBaseURL = "deepseek.base_url"
 	KeyDeepSeekAPIKey  = "deepseek.api_key"
 	KeyDeepSeekModel   = "deepseek.model"
@@ -18,9 +19,10 @@ const (
 
 var defaultSettings = map[string]string{
 	KeyProvider:        "deepseek",
+	KeyPreset:          "deepseek",
 	KeyDeepSeekBaseURL: "https://api.deepseek.com",
 	KeyDeepSeekAPIKey:  "",
-	KeyDeepSeekModel:   "deepseek-flash",
+	KeyDeepSeekModel:   "deepseek-chat",
 	KeyOllamaBaseURL:   "http://127.0.0.1:11434",
 	KeyOllamaModel:     "qwen2.5:7b",
 }
