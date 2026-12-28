@@ -113,6 +113,18 @@ export default function FeatureTree({ source, nodeMap, onPick }: Props) {
     place(Number(Math.min(1, Math.max(0.6, fit)).toFixed(3)))
   }
 
+  // 按钮缩放：以画布中心为锚点。之前只改 scale、不动 offset，一按放大图就整体往右下跑。
+  function zoomBy(delta: number) {
+    const box = boxRef.current
+    if (!box) return
+    const next = clampScale(scale + delta)
+    const cx = box.clientWidth / 2
+    const cy = box.clientHeight / 2
+    const k = next / scale
+    setOffset({ x: cx - (cx - offset.x) * k, y: cy - (cy - offset.y) * k })
+    setScale(next)
+  }
+
   // 整棵树缩放进可视区域
   function fitView() {
     const host = hostRef.current
@@ -157,7 +169,9 @@ export default function FeatureTree({ source, nodeMap, onPick }: Props) {
   if (!root) return <MermaidView source={source} nodeMap={nodeMap} onNodeClick={onPick} variant="tree" />
 
   const groups = root.kids.map((k) => nodes.get(k)!).filter(Boolean)
-  const cols = Math.min(Math.max(groups.length, 1), 5)
+  // 列数必须等于模块数：之前上限 5 列 + 窄屏 CSS 固定 3 列，
+  // 一模组一列才对得上横杆与竖线，一换行连线就全错位
+  const cols = Math.max(groups.length, 1)
   const leafCount = Math.max(nodes.size - 1, 0)
 
   const pick = (id: string) => {
@@ -230,7 +244,15 @@ export default function FeatureTree({ source, nodeMap, onPick }: Props) {
           </div>
 
           {groups.length > 0 ? (
-            <div className="ftree-cols" style={{ ['--cols' as string]: cols }} ref={colsRef}>
+            <div
+              className="ftree-cols"
+              style={{
+                ['--cols' as string]: cols,
+                // 行内列数压过 CSS 媒体查询里的固定值，保证「几列 = 几个模块」
+                gridTemplateColumns: `repeat(${cols}, minmax(120px, max-content))`,
+              }}
+              ref={colsRef}
+            >
               {rail && <span className="ftree-rail" style={{ left: `${rail.left}px`, width: `${rail.width}px` }} />}
               {groups.map((g) => (
                 <div className="ftree-col" key={g.id}>
@@ -257,10 +279,10 @@ export default function FeatureTree({ source, nodeMap, onPick }: Props) {
       </p>
 
       <div className="canvas-tools">
-        <button onClick={() => setScale((s) => clampScale(s + 0.2))} title="放大">
+        <button onClick={() => zoomBy(0.2)} title="放大">
           ＋
         </button>
-        <button onClick={() => setScale((s) => clampScale(s - 0.2))} title="缩小">
+        <button onClick={() => zoomBy(-0.2)} title="缩小">
           －
         </button>
         <button onClick={() => fitView()} title="整棵树缩放进可视区域（也可双击画布）">

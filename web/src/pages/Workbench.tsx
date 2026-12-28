@@ -3,6 +3,7 @@ import { api } from '../api'
 import type { ChunkRow, DiagramRow, Doc, DocDetail, VersionMeta } from '../types'
 import MermaidView from '../components/MermaidView'
 import FeatureTree from '../components/FeatureTree'
+import ConfirmDialog from '../components/ConfirmDialog'
 
 type Tab = 'flowchart' | 'feature_tree' | 'state_diagram' | 'list'
 
@@ -49,30 +50,129 @@ interface ElementRef {
   detail: string
 }
 
+// 置信度是模型自己给的把握程度，界面必须显示出来：
+// low 的条目意味着原文没写清、属于推断，用户需要人工复核
+function confLabel(c?: string) {
+  if (c === 'high') return '高置信'
+  if (c === 'medium') return '中置信'
+  if (c === 'low') return '低置信（推断）'
+  return ''
+}
+
+// 把若干片段拼成一行说明，空片段自动跳过
+function joinMeta(parts: (string | undefined | null | false)[]) {
+  return parts.filter(Boolean).join(' · ')
+}
+
 function lookupElement(e: any, id: string): ElementRef | null {
   if (!e) return null
+  // 功能结构图的根节点 → 整份文档（后端 nodeMap 里映射成 DOC）
+  if (id === 'DOC') {
+    return { id, kind: '文档', title: e.doc?.title || '整份文档', detail: e.doc?.summary || '' }
+  }
+  const roleName = (rid: string) => (e.roles || []).find((r: any) => r.id === rid)?.name || rid
+  const featName = (fid: string) => (e.features || []).find((f: any) => f.id === fid)?.name || fid
+
   for (const r of e.roles || []) {
-    if (r.id === id) return { id, kind: '角色', title: r.name, detail: r.responsibility || '' }
+    if (r.id === id) {
+      return {
+        id,
+        kind: '角色',
+        title: r.name,
+        detail: joinMeta([
+          r.responsibility,
+          r.permissions?.length ? `权限：${r.permissions.join('、')}` : '',
+          confLabel(r.confidence),
+        ]),
+      }
+    }
   }
   for (const f of e.features || []) {
-    if (f.id === id) return { id, kind: '功能', title: f.name, detail: f.description || '' }
+    if (f.id === id) {
+      return {
+        id,
+        kind: '功能',
+        title: f.name,
+        detail: joinMeta([
+          f.description,
+          f.parent_id ? `父功能：${featName(f.parent_id)}` : '顶层功能',
+          f.priority ? `优先级 ${f.priority}` : '',
+          confLabel(f.confidence),
+        ]),
+      }
+    }
   }
   for (const p of e.processes || []) {
     for (const n of p.nodes || []) {
-      if (n.id === id) return { id, kind: '流程节点', title: n.name, detail: `${p.name}（${n.type}）` }
+      if (n.id === id) {
+        const actors = (n.actor_role_ids || []).map(roleName)
+        return {
+          id,
+          kind: '流程节点',
+          title: n.name,
+          detail: joinMeta([
+            `${p.name}（${n.type}）`,
+            actors.length ? `执行：${actors.join('、')}` : '',
+            n.feature_id ? `功能：${featName(n.feature_id)}` : '',
+            confLabel(n.confidence),
+          ]),
+        }
+      }
     }
   }
   for (const sm of e.states || []) {
-    for (const st of sm.states || []) {
-      if (st.id === id) return { id, kind: '状态', title: st.name, detail: sm.entity }
+    // 状态迁移也做成可点对象：它的原文依据同样要能核对
+    for (const tr of sm.transitions || []) {
+      if (tr.id === id) {
+        const nameOf = (sid: string) => (sm.states || []).find((s: any) => s.id === sid)?.name || sid
+        return {
+          id,
+          kind: '状态迁移',
+          title: `${nameOf(tr.from)} → ${nameOf(tr.to)}`,
+          detail: joinMeta([
+            sm.entity,
+            `事件：${tr.event || '未说明'}`,
+            tr.guard ? `守卫条件：${tr.guard}` : '',
+          ]),
+        }
+      }
     }
-    if (sm.id === id) return { id, kind: '状态机', title: sm.entity, detail: `${(sm.states || []).length} 个状态` }
+    for (const st of sm.states || []) {
+      if (st.id === id) {
+        return {
+          id,
+          kind: '状态',
+          title: st.name,
+          detail: joinMeta([sm.entity, st.is_initial ? '初始状态' : '', st.is_final ? '终态' : '']),
+        }
+      }
+    }
+    if (sm.id === id) {
+      return {
+        id,
+        kind: '状态机',
+        title: sm.entity,
+        detail: `${(sm.states || []).length} 个状态 · ${(sm.transitions || []).length} 条迁移`,
+      }
+    }
   }
   for (const f of e.fields || []) {
-    if (f.id === id) return { id, kind: '字段', title: f.name, detail: `${f.entity || ''} ${f.type || ''}` }
+    if (f.id === id) {
+      return {
+        id,
+        kind: '字段',
+        title: f.name,
+        detail: joinMeta([
+          f.entity,
+          f.type,
+          f.required === true ? '必填' : f.required === false ? '选填' : '',
+          confLabel(f.confidence),
+        ]),
+      }
+    }
   }
   for (const is of e.issues || []) {
-    if (is.id === id) return { id, kind: '问题', title: is.title, detail: is.detail || '' }
+    if (is.id === id) return { id, kind: '问题', title: is.title, detail: joinMeta([is.detail, is.severity, is.type]) }
   }
   return null
 }
@@ -96,6 +196,8 @@ export default function Workbench({ docId }: { docId: number }) {
   const [toast, setToast] = useState('')
   const [docs, setDocs] = useState<Doc[]>([])
   const [docMenu, setDocMenu] = useState(false)
+  const [confirmDel, setConfirmDel] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const switchRef = useRef<HTMLDivElement>(null)
 
   const loadDetail = useCallback(async () => {
@@ -148,10 +250,13 @@ export default function Workbench({ docId }: { docId: number }) {
     }
   }, [docMenu])
 
-  // 分析中轮询
+  // 只要有「待解析 / 解析中 / 分析中」的文档状态，或还有排队/运行中的任务，就轮询。
+  // 之前只认 parsing/analyzing：刚上传完（uploaded）或任务还在排队时页面不会动，像卡住了。
   useEffect(() => {
-    const status = detail?.document.status
-    if (status !== 'analyzing' && status !== 'parsing') return
+    const st = detail?.document.status
+    const jb = detail?.latest_job?.status
+    const active = st === 'uploaded' || st === 'parsing' || st === 'analyzing' || jb === 'queued' || jb === 'running'
+    if (!active) return
     const t = window.setInterval(loadDetail, 2000)
     return () => window.clearInterval(t)
   }, [detail, loadDetail])
@@ -238,8 +343,10 @@ export default function Workbench({ docId }: { docId: number }) {
 
   const doc = detail?.document
   const status = doc?.status || ''
-  const running = status === 'analyzing' || status === 'parsing'
   const job = detail?.latest_job
+  // 任务还在排队也算「忙」：否则按钮已经可点、页面又没有任何进度，用户会重复点
+  const jobBusy = job?.status === 'queued' || job?.status === 'running'
+  const running = status === 'analyzing' || status === 'parsing' || status === 'uploaded' || jobBusy
   const pct = Math.max(0, Math.min(100, job?.progress ?? 0))
   const stageLabel = STAGE_LABEL[job?.stage || ''] || '正在调用模型'
   const modelError =
@@ -254,9 +361,57 @@ export default function Workbench({ docId }: { docId: number }) {
     })
   }
 
-  function download(format: 'json' | 'mmd', diagramId?: number) {
+  // 导出走 fetch+Blob：出问题时能把错误显示成提示条，而不是把整页替换成一段 JSON
+  async function download(format: 'json' | 'mmd', diagramId?: number) {
     closeMenus()
-    window.location.href = api.exportURL(vid, format, diagramId)
+    if (!vid) return
+    try {
+      const name = await api.download(vid, format, diagramId)
+      setToast(`已导出 ${name}`)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '导出失败')
+    }
+  }
+
+  // 用保存的源文件重新解析：切分、字数都会重算，之前「没切片」的分析错误也能这样救回来
+  async function reparse() {
+    closeMenus()
+    setBusy(true)
+    setErr('')
+    try {
+      await api.reparse(docId)
+      setToast('已提交重新解析')
+      await loadDetail()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '提交重新解析失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeVersion() {
+    closeMenus()
+    if (!vid) return
+    setDeleting(true)
+    setErr('')
+    try {
+      await api.removeVersion(vid)
+      setConfirmDel(false)
+      const fresh = await api.versions(docId)
+      setVersions(fresh.items)
+      const next = fresh.items.find((v) => v.is_current) || fresh.items[0]
+      setVid(next ? next.id : 0)
+      if (!next) {
+        setExtraction(null)
+        setDiagrams([])
+      }
+      setToast('版本已删除')
+      await loadDetail()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '删除版本失败')
+    } finally {
+      setDeleting(false)
+    }
   }
 
   function openJsonEditor() {
@@ -306,20 +461,16 @@ export default function Workbench({ docId }: { docId: number }) {
     }
   }
 
-  function exportPNG() {
-    closeMenus()
-    const svg = document.querySelector('.wb-canvas svg') as SVGSVGElement | null
-    if (!svg) {
-      setErr('当前没有可导出的图')
-      return
-    }
-    const clone = svg.cloneNode(true) as SVGSVGElement
-    const vb = svg.viewBox && svg.viewBox.baseVal
+  // 把一段 SVG 按 2× 光栅化成 PNG 并触发下载
+  function svgToPng(svg: SVGSVGElement, name: string) {
+    const vb = svg.viewBox?.baseVal
     const box = svg.getBoundingClientRect()
     const baseW = vb && vb.width ? vb.width : box.width
     const baseH = vb && vb.height ? vb.height : box.height
     const w = Math.max(1, Math.ceil(baseW * 2))
     const h = Math.max(1, Math.ceil(baseH * 2))
+    const clone = svg.cloneNode(true) as SVGSVGElement
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
     clone.setAttribute('width', String(w))
     clone.setAttribute('height', String(h))
     clone.style.transform = ''
@@ -347,7 +498,6 @@ export default function Workbench({ docId }: { docId: number }) {
           return
         }
         const a = document.createElement('a')
-        const name = (active?.title || 'diagram').replace(/[\\/:*?"<>|]/g, '_')
         a.href = URL.createObjectURL(b)
         a.download = `${name}.png`
         a.click()
@@ -361,6 +511,122 @@ export default function Workbench({ docId }: { docId: number }) {
     }
     img.src = url
   }
+
+  // 功能结构图是自绘 DOM（不带 svg），这里按元素的真实几何拼一张等价 SVG：
+  // 竖干、横杆、列竖线用 DOM 量，方框按 1:1 的 rect/字体/颜色重画，再交给 svgToPng 光栅化。
+  function buildTreeSvg(): SVGSVGElement | null {
+    const inner = document.querySelector('.ftree-canvas') as HTMLElement | null
+    if (!inner) return null
+    const prevTransform = inner.style.transform
+    inner.style.transform = 'none' // 先撤掉缩放：否则量到的是缩放后的坐标，画出来会错位
+    try {
+      const base = inner.getBoundingClientRect()
+      const w = Math.ceil(inner.offsetWidth)
+      const h = Math.ceil(inner.offsetHeight)
+      if (!w || !h) return null
+
+      const NS = 'http://www.w3.org/2000/svg'
+      const svg = document.createElementNS(NS, 'svg')
+      svg.setAttribute('xmlns', NS)
+      svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
+      svg.setAttribute('width', String(w))
+      svg.setAttribute('height', String(h))
+
+      const bg = document.createElementNS(NS, 'rect')
+      bg.setAttribute('width', String(w))
+      bg.setAttribute('height', String(h))
+      bg.setAttribute('fill', '#ffffff')
+      svg.appendChild(bg)
+
+      const rectOf = (el: Element) => {
+        const r = el.getBoundingClientRect()
+        return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height }
+      }
+      const addLine = (x1: number, y1: number, x2: number, y2: number) => {
+        const l = document.createElementNS(NS, 'line')
+        l.setAttribute('x1', String(x1))
+        l.setAttribute('y1', String(y1))
+        l.setAttribute('x2', String(x2))
+        l.setAttribute('y2', String(y2))
+        l.setAttribute('stroke', '#c7c7cc')
+        l.setAttribute('stroke-width', '1')
+        svg.appendChild(l)
+      }
+
+      // 连线：根节点竖干、横杆、每一列的竖线
+      inner.querySelectorAll('.ftree-stub').forEach((el) => {
+        const r = rectOf(el)
+        addLine(r.x, r.y, r.x, r.y + r.h)
+      })
+      inner.querySelectorAll('.ftree-rail').forEach((el) => {
+        const r = rectOf(el)
+        addLine(r.x, r.y, r.x + r.w, r.y)
+      })
+      inner.querySelectorAll('.ftree-col').forEach((el) => {
+        const r = rectOf(el)
+        addLine(r.x + 12, r.y, r.x + 12, r.y + 16)
+      })
+
+      // 方框：背景/边框/文字颜色和字重都取计算样式，保证和屏幕上一致
+      const measure = document.createElement('canvas').getContext('2d')
+      inner.querySelectorAll('.ftree-box').forEach((el) => {
+        const r = rectOf(el)
+        const cs = getComputedStyle(el)
+        const box = document.createElementNS(NS, 'rect')
+        box.setAttribute('x', String(r.x))
+        box.setAttribute('y', String(r.y))
+        box.setAttribute('width', String(r.w))
+        box.setAttribute('height', String(r.h))
+        box.setAttribute('rx', '4')
+        box.setAttribute('fill', cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '#ffffff' : cs.backgroundColor)
+        box.setAttribute('stroke', cs.borderTopColor)
+        box.setAttribute('stroke-width', '1')
+        svg.appendChild(box)
+
+        // 单行文字居中；超宽就截断加省略号（和屏幕上的观感一致）
+        let text = (el.textContent || '').trim()
+        if (measure) {
+          measure.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+          const maxW = r.w - 10
+          if (measure.measureText(text).width > maxW) {
+            while (text.length > 1 && measure.measureText(text + '…').width > maxW) text = text.slice(0, -1)
+            text += '…'
+          }
+        }
+        const t = document.createElementNS(NS, 'text')
+        t.setAttribute('x', String(r.x + r.w / 2))
+        t.setAttribute('y', String(r.y + r.h / 2))
+        t.setAttribute('text-anchor', 'middle')
+        t.setAttribute('dominant-baseline', 'central')
+        t.setAttribute('font-family', cs.fontFamily)
+        t.setAttribute('font-size', cs.fontSize)
+        t.setAttribute('font-weight', cs.fontWeight)
+        t.setAttribute('fill', cs.color)
+        t.textContent = text
+        svg.appendChild(t)
+      })
+
+      return svg
+    } finally {
+      inner.style.transform = prevTransform
+    }
+  }
+
+  function exportPNG() {
+    closeMenus()
+    const name = (active?.title || 'diagram').replace(/[\\/:*?"<>|]/g, '_')
+    const svg = document.querySelector('.wb-canvas svg') as SVGSVGElement | null
+    if (svg) {
+      svgToPng(svg, name)
+      return
+    }
+    const tree = buildTreeSvg()
+    if (!tree) {
+      setErr('当前没有可导出的图')
+      return
+    }
+    svgToPng(tree, name)
+  }
   const nodeMap = useMemo(() => {
     if (!active) return {}
     try {
@@ -369,6 +635,8 @@ export default function Workbench({ docId }: { docId: number }) {
       return {}
     }
   }, [active])
+
+  const currentVersion = versions.find((v) => v.id === vid)
 
   return (
     <div className="wb">
@@ -449,6 +717,12 @@ export default function Workbench({ docId }: { docId: number }) {
           </div>
           <span className={`badge st-${status}`}>{STATUS_LABEL[status] || status}</span>
           {detail && <span className="wb-meta">{detail.chunk_count} 切片</span>}
+          {/* 版本备注之前只能写、看不到：这里把当前选中版本的备注显出来 */}
+          {currentVersion?.note && (
+            <span className="wb-meta wb-note" title={currentVersion.note}>
+              {currentVersion.note}
+            </span>
+          )}
         </div>
         <div className="wb-actions">
           {versions.length > 0 && (
@@ -505,7 +779,9 @@ export default function Workbench({ docId }: { docId: number }) {
       {running && versions.length > 0 && (
         <div className="banner info">
           <span>
-            {status === 'parsing' ? '正在解析文档…' : '正在调用模型逐阶段提取（画像 → 角色 → 功能 → 流程 → 状态 → 字段 → 问题），通常需要 30–120 秒'}
+            {status === 'parsing' || status === 'uploaded'
+              ? '正在解析文档…'
+              : '正在调用模型逐阶段提取（画像 → 角色 → 功能 → 流程 → 状态 → 字段 → 问题），通常需要 30–120 秒'}
             {job ? ` · ${pct}%` : ''}
           </span>
         </div>
@@ -521,8 +797,12 @@ export default function Workbench({ docId }: { docId: number }) {
                     <path d="M12 4v3M12 17v3M4 12h3M17 12h3M6.3 6.3l2.1 2.1M15.6 15.6l2.1 2.1M17.7 6.3l-2.1 2.1M8.4 15.6l-2.1 2.1" />
                   </svg>
                 </div>
-                <h2>{status === 'parsing' ? '正在解析文档…' : '正在分析这份文档'}</h2>
-                <p>{status === 'parsing' ? '切分章节与文本块，马上进入提取阶段。' : `${stageLabel}，完成后会自动出图。`}</p>
+                <h2>{status === 'parsing' || status === 'uploaded' ? '正在解析文档…' : '正在分析这份文档'}</h2>
+                <p>
+                  {status === 'parsing' || status === 'uploaded'
+                    ? '切分章节与文本块，马上进入提取阶段。'
+                    : `${stageLabel}，完成后会自动出图。`}
+                </p>
                 <div className="progress">
                   <i style={{ width: `${Math.max(6, pct)}%` }} />
                 </div>
@@ -577,6 +857,9 @@ export default function Workbench({ docId }: { docId: number }) {
                     onClick={() => {
                       setTab(t.key)
                       setActiveKey('')
+                      // 切 tab 时抽屉里还是上一张图的节点，留着会误导：直接收起
+                      setDrawer(null)
+                      setChunks([])
                     }}
                   >
                     {t.label}
@@ -605,6 +888,22 @@ export default function Workbench({ docId }: { docId: number }) {
                   </button>
                   <button onClick={openSrcEditor} disabled={!active}>
                     Mermaid 源码（当前图）
+                  </button>
+                </div>
+              </details>
+              <details className="menu">
+                <summary>更多 ▾</summary>
+                <div className="menu-pop">
+                  <button onClick={reparse} disabled={busy || running}>
+                    重新解析文档
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={() => setConfirmDel(true)}
+                    disabled={versions.length <= 1 || running}
+                    title={versions.length <= 1 ? '至少要保留一个版本' : '删除当前选中的版本'}
+                  >
+                    删除当前版本
                   </button>
                 </div>
               </details>
@@ -663,7 +962,11 @@ export default function Workbench({ docId }: { docId: number }) {
           {drawer.detail && <p className="muted small">{drawer.detail}</p>}
           <div className="drawer-body">
             {chunks.length === 0 ? (
-              <p className="muted">该节点未找到原文依据（模型未给出可核对的 chunk），建议人工复核。</p>
+              <p className="muted">
+                {drawer.kind === '文档'
+                  ? '根节点代表整份文档，没有单条原文依据；点下面任一模块或功能点，可以查看它对应的原文。'
+                  : '该节点未找到原文依据（模型未给出可核对的 chunk），建议人工复核。'}
+              </p>
             ) : (
               chunks.map((c) => (
                 <div key={c.chunk_id} className="evidence">
@@ -733,20 +1036,53 @@ export default function Workbench({ docId }: { docId: number }) {
           {toast}
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDel}
+        title="删除版本"
+        message={
+          <>
+            将删除版本 <b>v{currentVersion?.version_no ?? ''}</b> 及其全部图表，删掉后无法恢复（其他版本不受影响）。
+          </>
+        }
+        confirmText="删除"
+        busyText="删除中…"
+        danger
+        busy={deleting}
+        onCancel={() => {
+          if (!deleting) setConfirmDel(false)
+        }}
+        onConfirm={removeVersion}
+      />
     </div>
   )
 }
 
 function StructuredList({ extraction, onPick }: { extraction: any; onPick: (id: string) => void }) {
   if (!extraction) return null
+  const doc = extraction.doc || {}
   const roles = extraction.roles || []
   const features = extraction.features || []
+  const processes = extraction.processes || []
   const fields = extraction.fields || []
   const states = extraction.states || []
   const issues = extraction.issues || []
 
+  // 名称查表：流程节点上只有 role_id / feature_id，直接显示 ID 用户读不懂
+  const roleName = (id: string) => roles.find((r: any) => r.id === id)?.name || id
+  const featName = (id: string) => features.find((f: any) => f.id === id)?.name || id
+  const stateName = (sm: any, id: string) => (sm.states || []).find((s: any) => s.id === id)?.name || id
+
   return (
     <div className="list-wrap">
+      {(doc.title || doc.summary) && (
+        <Section title="文档概要">
+          {doc.title && <KV k="标题" v={doc.title} />}
+          {doc.summary && <KV k="摘要" v={doc.summary} />}
+          {doc.char_count ? <KV k="正文" v={`${doc.char_count} 字`} /> : null}
+        </Section>
+      )}
+
       <Section title={`角色 · ${roles.length}`}>
         <div className="rec-grid">
           {roles.map((r: any) => (
@@ -754,6 +1090,7 @@ function StructuredList({ extraction, onPick }: { extraction: any; onPick: (id: 
               <div className="rec-head">
                 <span className="rec-id">{r.id}</span>
                 <span className="rec-title">{r.name}</span>
+                {r.confidence === 'low' && <span className="rec-tag warn">低置信</span>}
                 <span className="rec-tag">{(r.evidence || []).length} 处依据</span>
               </div>
               <div className="rec-body">
@@ -773,16 +1110,51 @@ function StructuredList({ extraction, onPick }: { extraction: any; onPick: (id: 
               <div className="rec-head">
                 <span className="rec-id">{f.id}</span>
                 <span className="rec-title">{f.name}</span>
+                {f.priority && <span className="rec-tag">{`优先级 ${f.priority}`}</span>}
+                {f.confidence === 'low' && <span className="rec-tag warn">低置信</span>}
                 <span className="rec-tag">{(f.evidence || []).length} 处依据</span>
               </div>
               <div className="rec-body">
-                {f.parent_id && <KV k="父功能" v={f.parent_id} />}
+                <KV k="父功能" v={f.parent_id ? `${featName(f.parent_id)}（${f.parent_id}）` : '顶层功能'} />
                 {f.description && <KV k="说明" v={f.description} />}
               </div>
             </div>
           ))}
         </div>
         {features.length === 0 && <p className="muted small">未提取到功能</p>}
+      </Section>
+
+      {/* 流程：之前只在图里，图上的节点没有执行者/所属功能文字，这里补一份可点的清单 */}
+      <Section title={`流程 · ${processes.length}`}>
+        {processes.length === 0 && <p className="muted small">未提取到业务流程</p>}
+        <div className="rec-list">
+          {processes.map((p: any) => (
+            <div key={p.id} className="rec">
+              <div className="rec-head">
+                <span className="rec-id">{p.id}</span>
+                <span className="rec-title">{p.name}</span>
+                <span className="rec-tag">{p.kind === 'main' ? '主流程' : '子流程'}</span>
+                <span className="rec-tag">{(p.nodes || []).length} 个节点</span>
+              </div>
+              {p.trigger && <div className="kv"><span className="k">触发</span><span className="v">{p.trigger}</span></div>}
+              <div className="chip-row">
+                {(p.nodes || []).map((n: any) => {
+                  const actors = (n.actor_role_ids || []).map(roleName)
+                  const tip = [n.type, actors.length ? `执行：${actors.join('、')}` : '', n.feature_id ? `功能：${featName(n.feature_id)}` : '']
+                    .filter(Boolean)
+                    .join(' · ')
+                  return (
+                    <button key={n.id} className="chip" title={tip} onClick={() => onPick(n.id)}>
+                      {n.name}
+                      {n.feature_id ? ` · ${featName(n.feature_id)}` : ''}
+                      {actors.length ? ` · ${actors.join('、')}` : ''}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       </Section>
 
       <Section title={`字段 · ${fields.length}`}>
@@ -792,6 +1164,7 @@ function StructuredList({ extraction, onPick }: { extraction: any; onPick: (id: 
               <div className="rec-head">
                 <span className="rec-id">{f.id}</span>
                 <span className="rec-title">{f.name}</span>
+                {f.confidence === 'low' && <span className="rec-tag warn">低置信</span>}
                 <span className="rec-tag">{f.entity}</span>
               </div>
               <div className="rec-body">
@@ -820,6 +1193,7 @@ function StructuredList({ extraction, onPick }: { extraction: any; onPick: (id: 
                 <span className="rec-id">{sm.id}</span>
                 <span className="rec-title">{sm.entity}</span>
                 <span className="rec-tag">{(sm.states || []).length} 个状态</span>
+                <span className="rec-tag">{(sm.transitions || []).length} 条迁移</span>
               </div>
               <div className="chip-row">
                 {(sm.states || []).map((st: any) => (
@@ -830,6 +1204,23 @@ function StructuredList({ extraction, onPick }: { extraction: any; onPick: (id: 
                   </button>
                 ))}
               </div>
+              {/* 迁移单列一条条可点：图上的边点不了，守卫条件也常常挤不下，这里是核对入口 */}
+              {(sm.transitions || []).length > 0 && (
+                <div className="trans-list">
+                  {(sm.transitions || []).map((tr: any) => (
+                    <button key={tr.id} className="trans" title={tr.id} onClick={() => onPick(tr.id)}>
+                      <span className="trans-path">
+                        {stateName(sm, tr.from)} → {stateName(sm, tr.to)}
+                      </span>
+                      <span className="trans-meta">
+                        {tr.event || '未说明事件'}
+                        {tr.guard ? ` · 守卫：${tr.guard}` : ''}
+                        {` · ${(tr.evidence || []).length} 处依据`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>

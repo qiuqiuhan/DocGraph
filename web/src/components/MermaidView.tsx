@@ -17,7 +17,8 @@ function init() {
     securityLevel: 'strict',
     theme: 'base',
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
-    flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 32, rankSpacing: 48 },
+    // htmlLabels 在 mermaid 13 的类型定义里没公开，但运行时仍生效（关掉才不会被 HTML 转义搞坏标签）
+    flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 32, rankSpacing: 48 } as any,
     themeVariables: {
       primaryColor: '#ffffff',
       primaryTextColor: '#1c1c1e',
@@ -91,6 +92,18 @@ export default function MermaidView({ source, nodeMap, onNodeClick, variant }: P
     const fit = Math.min((bw - 28) / w, (bh - 28) / h)
     const next = Number(Math.min(1, Math.max(0.6, fit)).toFixed(3))
     place(Math.max(0.2, next))
+  }
+
+  // 按钮缩放：以画布中心为锚点。只改 scale 不动 offset 的话，一按放大图就往右下跑。
+  function zoomBy(delta: number) {
+    const box = boxRef.current
+    if (!box) return
+    const next = clampScale(scale + delta)
+    const cx = box.clientWidth / 2
+    const cy = box.clientHeight / 2
+    const k = next / scale
+    setOffset({ x: cx - (cx - offset.x) * k, y: cy - (cy - offset.y) * k })
+    setScale(next)
   }
 
   // 整张图缩放进可视区域
@@ -193,10 +206,10 @@ export default function MermaidView({ source, nodeMap, onNodeClick, variant }: P
       </div>
       {error && <div className="canvas-error">图表渲染失败：{error}</div>}
       <div className="canvas-tools">
-        <button onClick={() => setScale((s) => clampScale(s + 0.2))} title="放大">
+        <button onClick={() => zoomBy(0.2)} title="放大">
           ＋
         </button>
-        <button onClick={() => setScale((s) => clampScale(s - 0.2))} title="缩小">
+        <button onClick={() => zoomBy(-0.2)} title="缩小">
           －
         </button>
         <button onClick={() => fitView()} title="整张图缩放进可视区域（也可双击画布）">
