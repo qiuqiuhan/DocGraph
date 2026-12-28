@@ -87,7 +87,21 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand" onClick={() => go('#/')} role="button" tabIndex={0}>
-          <span className="logo">DG</span>
+          <span className="logo" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M2.6 6.6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v10.8a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2z" />
+              <path d="M5.4 9.4h3.8M5.4 12.6h3.8" />
+              <circle cx="17.4" cy="15" r="3.4" />
+              <path d="M19.8 17.4l1.6 1.6" />
+            </svg>
+          </span>
           <div className="brand-text">
             <div className="brand-name">DocGraph</div>
             <div className="brand-sub">需求文档可视化分析</div>
