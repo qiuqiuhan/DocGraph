@@ -102,6 +102,11 @@ function guessPreset(provider: Provider, base: string) {
   return hit ? hit.id : 'custom'
 }
 
+// 后端把 *_set 以布尔返回，个别历史版本是字符串，这里统一收敛
+function isSet(v: unknown) {
+  return v === true || v === 'true'
+}
+
 function fmtCtx(n?: number) {
   if (!n) return ''
   if (n >= 1000000) return `${Math.round(n / 1048576)}M`
@@ -136,7 +141,7 @@ export default function Settings() {
         setOllamaModel(s['ollama.model'] || '')
         const saved = s['model.preset'] || ''
         setPreset(saved && PRESET_BY_ID[saved] ? saved : guessPreset(p, s['deepseek.base_url'] || ''))
-        setKeySet(s['deepseek.api_key_set'] === 'true' || s['deepseek.api_key_set'] === true)
+        setKeySet(isSet(s['deepseek.api_key_set']))
       })
       .catch((e) => setMsg({ type: 'err', text: e.message }))
     api
@@ -211,7 +216,7 @@ export default function Settings() {
     if (!silent) setMsg(null)
     try {
       const saved = await api.saveSettings(payload())
-      setKeySet(saved['deepseek.api_key_set'] === 'true' || saved['deepseek.api_key_set'] === true)
+      setKeySet(isSet(saved['deepseek.api_key_set']))
       if (!silent) setMsg({ type: 'ok', text: '已保存，下一次分析会用新配置。' })
       return true
     } catch (e) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
+import ConfirmDialog from '../components/ConfirmDialog'
 import type { Doc } from '../types'
 
 const STATUS_LABEL: Record<string, string> = {
@@ -48,6 +49,8 @@ export default function Documents({ all = false }: { all?: boolean }) {
   const [notice, setNotice] = useState('')
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [pending, setPending] = useState<Doc | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
@@ -97,12 +100,21 @@ export default function Documents({ all = false }: { all?: boolean }) {
   }
 
   async function handleDelete(doc: Doc) {
-    if (!window.confirm(`删除「${doc.file_name}」？切片与历史版本会一并删除。`)) return
+    setPending(doc)
+  }
+
+  async function confirmDelete() {
+    const doc = pending
+    if (!doc) return
+    setDeleting(true)
     try {
       await api.remove(doc.id)
+      setPending(null)
       load()
     } catch (e) {
       setError(e instanceof Error ? e.message : '删除失败')
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -371,6 +383,24 @@ export default function Documents({ all = false }: { all?: boolean }) {
           {latestTime ? ` · 最近更新 ${fmtTime(latestTime)}` : ''}
         </span>
       </div>
+
+      <ConfirmDialog
+        open={pending !== null}
+        title="删除文档"
+        message={
+          <>
+            将删除 <b>「{pending?.file_name}」</b> 及其全部切片与历史版本，删掉后无法恢复。
+          </>
+        }
+        confirmText="删除"
+        busyText="删除中…"
+        danger
+        busy={deleting}
+        onCancel={() => {
+          if (!deleting) setPending(null)
+        }}
+        onConfirm={confirmDelete}
+      />
     </div>
   )
 }
