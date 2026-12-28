@@ -13,8 +13,8 @@ const STATUS_LABEL: Record<string, string> = {
 
 const ACTIVE = new Set(['parsing', 'analyzing'])
 
-// 文档表默认只展示最近 3 份，其余折叠在「更多」之后
-const VISIBLE_LIMIT = 3
+// 文档表默认展示最近 6 份，其余收在卡片底部「查看全部文档」之后
+const VISIBLE_LIMIT = 6
 
 function fmtSize(n: number) {
   if (n < 1024) return `${n} B`
