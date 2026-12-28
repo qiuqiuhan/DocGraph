@@ -95,8 +95,33 @@ func (s *Store) FailInterrupted() error {
 		WHERE status IN ('queued','running')`, now); err != nil {
 		return err
 	}
+	// uploaded 也要收：上次是「传完文件还没开始解析」就退出了，
+	// 这种文档既不会自己往前走，也没有任何入口能推它，会永久卡在「待解析」。
 	_, err := s.DB.Exec(`UPDATE documents
-		SET status='failed', last_error='程序上次异常退出', updated_at=?
-		WHERE status IN ('parsing','analyzing')`, now)
+		SET status='failed', last_error='程序上次异常退出，任务中断，请点「重试」', updated_at=?
+		WHERE status IN ('uploaded','parsing','analyzing')`, now)
 	return err
+}
+
+// FailActiveJobs 在正常退出时收尾：排队/运行中的任务一律标记失败，
+// 正在解析/分析的文档同步置为失败，让用户下次打开看到明确状态而不是转圈。
+func (s *Store) FailActiveJobs(code, message string) error {
+	now := nowISO()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`UPDATE analysis_jobs
+		SET status='failed', error_code=?, error_message=?, finished_at=?
+		WHERE status IN ('queued','running')`, code, message, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE documents
+		SET status='failed', last_error=?, updated_at=?
+		WHERE status IN ('parsing','analyzing')`, message, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

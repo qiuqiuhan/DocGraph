@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -106,7 +107,19 @@ func (h *Handler) TestSettings(c *gin.Context) {
 			failByProbeError(c, err, key)
 			return
 		}
-		ok(c, gin.H{"ok": true, "message": "连接成功，API Key 可用", "detail": truncate(body, 400)})
+		// 只看 2xx 不够：把 chat/completions 的地址、任意网关首页、甚至 HTML 页面
+		// 当 Base URL 时也会 200。这里要求响应里真有模型清单数组。
+		ids, okShape := modelIDsFromList(body)
+		if !okShape {
+			fail(c, http.StatusBadGateway, CodeModelConfig,
+				"该地址返回的不是模型列表（响应里没有 data/models 数组），请确认 Base URL 指向 OpenAI 兼容接口（一般以 /v1 结尾，DeepSeek 为根路径）。上游原文："+truncate(body, 240))
+			return
+		}
+		msg := "连接成功，API Key 可用"
+		if model := strings.TrimSpace(all[store.KeyDeepSeekModel]); model != "" && len(ids) > 0 && !containsStr(ids, model) {
+			msg = fmt.Sprintf("连接成功，但模型清单里没有「%s」，请确认模型名是否正确（共 %d 个可用模型）", model, len(ids))
+		}
+		ok(c, gin.H{"ok": true, "message": msg, "detail": truncate(body, 400)})
 	case "ollama":
 		url := strings.TrimRight(all[store.KeyOllamaBaseURL], "/") + "/api/tags"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -119,10 +132,66 @@ func (h *Handler) TestSettings(c *gin.Context) {
 			fail(c, http.StatusBadGateway, CodeModelTimeout, "连接失败："+err.Error()+netErrHint(err))
 			return
 		}
-		ok(c, gin.H{"ok": true, "message": "连接成功", "detail": truncate(body, 400)})
+		ids, okShape := modelIDsFromList(body)
+		if !okShape {
+			fail(c, http.StatusBadGateway, CodeModelConfig,
+				"该地址响应不像 Ollama 的 /api/tags（没有 models 数组），请确认地址是 Ollama 服务本身。上游原文："+truncate(body, 240))
+			return
+		}
+		msg := fmt.Sprintf("连接成功，本机已拉取 %d 个模型", len(ids))
+		if model := strings.TrimSpace(all[store.KeyOllamaModel]); model != "" && len(ids) > 0 && !containsStr(ids, model) {
+			msg = fmt.Sprintf("连接成功，但本机没有模型「%s」，先执行 ollama pull %s", model, model)
+		}
+		ok(c, gin.H{"ok": true, "message": msg, "detail": truncate(body, 400)})
 	default:
 		fail(c, http.StatusBadRequest, CodeModelConfig, "未知的模型提供方")
 	}
+}
+
+// modelIDsFromList 从 /models 或 /api/tags 的响应里取出模型 id 列表。
+// 第二个返回值表示响应形状是否像「模型清单」——用来挡住 200 但内容不对的地址。
+func modelIDsFromList(body string) ([]string, bool) {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		return nil, false
+	}
+	pick := func(v any) ([]string, bool) {
+		arr, ok := v.([]any)
+		if !ok {
+			return nil, false
+		}
+		out := make([]string, 0, len(arr))
+		for _, item := range arr {
+			switch m := item.(type) {
+			case string:
+				out = append(out, m)
+			case map[string]any:
+				for _, key := range []string{"id", "name", "model"} {
+					if s, ok := m[key].(string); ok && s != "" {
+						out = append(out, s)
+						break
+					}
+				}
+			}
+		}
+		return out, true
+	}
+	if ids, ok := pick(raw["data"]); ok {
+		return ids, true
+	}
+	if ids, ok := pick(raw["models"]); ok {
+		return ids, true
+	}
+	return nil, false
+}
+
+func containsStr(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 // statusError 携带上游 HTTP 状态码，便于把 401/404/429 映射成不同的业务码。

@@ -16,7 +16,7 @@ var (
 	reTransitionID = regexp.MustCompile(`^S-\d{2}-TR\d{2}$`)
 	reFieldID      = regexp.MustCompile(`^FD-\d{2}$`)
 	reIssueID      = regexp.MustCompile(`^I-\d{2}$`)
-	reChunkID      = regexp.MustCompile(`^c-\d{6}$`)
+	reChunkID      = regexp.MustCompile(`^c-\d+(?:-\d{6})?$`) // 兼容旧格式 c-000123 与新格式 c-1-000123
 )
 
 // Repair 对模型输出做一致性修复：非法 ID、悬空引用、重复、无证据等。
@@ -251,6 +251,7 @@ func Repair(e *Extraction, allowed map[string]bool) []string {
 			for _, tr := range sm.Transitions {
 				tr.ID = strings.TrimSpace(tr.ID)
 				tr.From, tr.To = strings.TrimSpace(tr.From), strings.TrimSpace(tr.To)
+				tr.Event, tr.Guard = strings.TrimSpace(tr.Event), strings.TrimSpace(tr.Guard)
 				if !reTransitionID.MatchString(tr.ID) || !stateSeen[tr.From] || !stateSeen[tr.To] {
 					report = append(report, fmt.Sprintf("状态机 %s 的流转 %s 非法或端点不存在，已丢弃", sm.ID, tr.ID))
 					continue
@@ -332,6 +333,10 @@ func Repair(e *Extraction, allowed map[string]bool) []string {
 		put(sm.ID, sm.Evidence)
 		for _, st := range sm.States {
 			put(st.ID, st.Evidence)
+		}
+		// 状态迁移也要进 evidence_map：否则「这条迁移是从哪句话读出来的」无从核对
+		for _, tr := range sm.Transitions {
+			put(tr.ID, tr.Evidence)
 		}
 	}
 	for _, f := range e.Fields {

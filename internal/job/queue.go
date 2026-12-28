@@ -1,6 +1,9 @@
 package job
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // Task 是一个待执行的后台任务。
 type Task struct {
@@ -47,12 +50,37 @@ func (q *Queue) Submit(t Task) bool {
 	}
 }
 
-func (q *Queue) Stop() {
+// Closed 报告队列是否已停止接收新任务。
+func (q *Queue) Closed() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.closed
+}
+
+// Stop 关闭队列并等待 worker 退出，最多等 timeout。
+// 到点还没退完就返回 false，由调用方继续退出流程：
+// 退出时不能把缓冲里排队的任务一个个跑完，否则用户会看到「关不掉」。
+func (q *Queue) Stop(timeout time.Duration) bool {
 	q.mu.Lock()
 	if !q.closed {
 		q.closed = true
 		close(q.ch)
 	}
 	q.mu.Unlock()
-	q.wg.Wait()
+
+	done := make(chan struct{})
+	go func() {
+		q.wg.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }

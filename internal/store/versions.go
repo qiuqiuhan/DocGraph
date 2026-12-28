@@ -139,6 +139,13 @@ func (s *Store) SetCurrentVersion(docID, versionID int64) error {
 	return tx.Commit()
 }
 
+// DeleteVersion 删除一个版本，图表随外键级联删除；子版本的 parent_version_id 置空。
+func (s *Store) DeleteVersion(id int64) error {
+	// 子版本里的 parent_version_id 由外键 ON DELETE SET NULL 处理
+	_, err := s.DB.Exec(`DELETE FROM analysis_versions WHERE id=?`, id)
+	return err
+}
+
 func (s *Store) ListDiagrams(versionID int64) ([]Diagram, error) {
 	rows, err := s.DB.Query(`SELECT id, version_id, diagram_type, diagram_key, title, mermaid_source, node_map_json, order_index
 		FROM diagrams WHERE version_id=? ORDER BY order_index, id`, versionID)

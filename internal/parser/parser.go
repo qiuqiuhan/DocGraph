@@ -15,6 +15,9 @@ import (
 var (
 	ErrUnsupported = errors.New("unsupported format")
 	ErrNoTextLayer = errors.New("no text layer")
+	// ErrEmptyText 表示文件能打开、也有文本层，但正文是空的（空 txt、只有空白的 md 等）。
+	// 和「扫描件没有文本层」是两回事，报错文案不能混。
+	ErrEmptyText = errors.New("empty text")
 )
 
 // Block 是解析后的统一文本单元：Level>0 表示标题块，Level=0 表示正文段落。
@@ -67,7 +70,8 @@ func Parse(path string) (*Parsed, error) {
 	}
 	p.CharCount = utf8.RuneCountInString(p.PlainText())
 	if p.CharCount == 0 {
-		return nil, ErrNoTextLayer
+		// 解析器成功读到了文件，但正文一个字都没有 —— 这是「空文档」，不是扫描件
+		return nil, ErrEmptyText
 	}
 	return p, nil
 }

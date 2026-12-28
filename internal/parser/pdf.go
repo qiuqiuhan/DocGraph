@@ -73,7 +73,9 @@ func parsePDF(path string) (p *Parsed, err error) {
 	}
 	flush()
 
-	if strings.TrimSpace(whole.String()) == "" || len([]rune(strings.TrimSpace(whole.String()))) < 200 {
+	// 只要整份 PDF 抽得出 20 个字就认为有文本层（之前的 200 字阈值会把
+	// 表格型、短页数需求文档直接误判成扫描件）；真扫描件一个字都抽不出来。
+	if strings.TrimSpace(whole.String()) == "" || len([]rune(strings.TrimSpace(whole.String()))) < 20 {
 		return nil, ErrNoTextLayer
 	}
 

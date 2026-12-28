@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,30 @@ import (
 	"docgraph/internal/diagram"
 	"docgraph/internal/store"
 )
+
+// 文件名里 Windows 不允许的字符（含冒号：状态迁移 key 里就带 `state:S-01`）
+var unsafeFileName = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`)
+
+// safeFileName 把任意标题压成合法文件名片段。
+func safeFileName(s string) string {
+	s = unsafeFileName.ReplaceAllString(strings.TrimSpace(s), "-")
+	s = strings.Trim(s, " .-")
+	if s == "" {
+		return "docgraph"
+	}
+	if r := []rune(s); len(r) > 80 {
+		s = string(r[:80])
+	}
+	return s
+}
+
+// head 取前 n 条，用来把校验记录压进一段错误文案里。
+func head(list []string, n int) []string {
+	if len(list) <= n {
+		return list
+	}
+	return list[:n]
+}
 
 type saveVersionReq struct {
 	Extraction string `json:"extraction"`
@@ -53,10 +78,28 @@ func (h *Handler) SaveVersion(c *gin.Context) {
 		fail(c, http.StatusBadRequest, CodeModelBadJSON, "JSON 解析失败："+truncate(err.Error(), 200))
 		return
 	}
+	// 手工 JSON 也要过一遍和模型输出同一套一致性校验：
+	// 非法/重复 ID、悬空引用、找不到原文依据的问题都会被清掉，
+	// 否则会存进一个「看起来成功、打开却全是空图」的版本。
+	chunks, err := h.App.Store.ListChunks(base.DocumentID)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
+		return
+	}
+	allowed := make(map[string]bool, len(chunks))
+	for _, ch := range chunks {
+		allowed[ch.ChunkID] = true
+	}
+	report := analyze.Repair(&ext, allowed)
+
 	total := len(ext.Roles) + len(ext.Features) + len(ext.Processes) +
 		len(ext.States) + len(ext.Fields) + len(ext.Issues)
 	if total == 0 {
-		fail(c, http.StatusBadRequest, CodeSchemaInvalid, "结构化数据为空：角色/功能/流程/状态/字段/问题至少保留一项")
+		msg := "结构化数据为空：角色/功能/流程/状态/字段/问题至少保留一项"
+		if len(report) > 0 {
+			msg += "。校验时被清掉的原因：" + strings.Join(head(report, 3), "；")
+		}
+		fail(c, http.StatusBadRequest, CodeSchemaInvalid, msg)
 		return
 	}
 	if ext.SchemaVersion == "" {
@@ -72,6 +115,8 @@ func (h *Handler) SaveVersion(c *gin.Context) {
 	}
 
 	built, warns := diagram.BuildAll(&ext)
+	// 一致性校验记录也一起返回：前端据此提示「为什么节点比输入的少」
+	warns = append(warns, report...)
 	diagrams := make([]store.Diagram, 0, len(built))
 	seenKey := map[string]bool{}
 	for _, d := range built {
@@ -114,6 +159,43 @@ func (h *Handler) SaveVersion(c *gin.Context) {
 	}
 	v.IsCurrent = true
 	ok(c, gin.H{"version": v, "warnings": warns, "diagram_count": len(diagrams)})
+}
+
+// DeleteVersion 删除一个历史版本（最后一个版本不允许删，否则文档就没有任何结果了）。
+func (h *Handler) DeleteVersion(c *gin.Context) {
+	vid, okID := parseID(c, "vid")
+	if !okID {
+		return
+	}
+	v, err := h.App.Store.GetVersion(vid)
+	if errors.Is(err, store.ErrNotFound) {
+		fail(c, http.StatusNotFound, CodeNotFound, "版本不存在")
+		return
+	}
+	if err != nil {
+		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
+		return
+	}
+	all, err := h.App.Store.ListVersions(v.DocumentID)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
+		return
+	}
+	if len(all) <= 1 {
+		fail(c, http.StatusConflict, CodeBadRequest, "至少要保留一个版本，无法删除最后一个版本；如需清空请删除整份文档")
+		return
+	}
+	if err := h.App.Store.DeleteVersion(vid); err != nil {
+		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
+		return
+	}
+	// 删掉的是当前版本：把剩下的最新版本顶上，避免出现「没有任何 current 版本」的文档
+	if v.IsCurrent {
+		if rest, err := h.App.Store.ListVersions(v.DocumentID); err == nil && len(rest) > 0 {
+			_ = h.App.Store.SetCurrentVersion(v.DocumentID, rest[0].ID)
+		}
+	}
+	ok(c, gin.H{"deleted": vid})
 }
 
 type updateDiagramReq struct {
@@ -190,11 +272,13 @@ func (h *Handler) ExportVersion(c *gin.Context) {
 		if i := strings.LastIndex(name, "."); i > 0 {
 			name = name[:i]
 		}
-		downloadName = sanitizeName(name) + "-v" + strconv.Itoa(version.VersionNo)
+		downloadName = safeFileName(name) + "-v" + strconv.Itoa(version.VersionNo)
 	}
+	// label 已经过 safeFileName（去掉 \ / : * ? " < > | 与控制字符），
+	// 否则单图导出名会带上 `state:S-01` 里的冒号，Windows 直接拒绝保存。
 	disposition := func(ext, label string) string {
 		return fmt.Sprintf(`attachment; filename="%s.%s"; filename*=UTF-8''%s`,
-			base, ext, url.PathEscape(label+"."+ext))
+			safeFileName(base), ext, url.PathEscape(safeFileName(label)+"."+ext))
 	}
 
 	switch strings.ToLower(strings.TrimSpace(c.Query("format"))) {

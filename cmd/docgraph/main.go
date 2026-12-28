@@ -106,7 +106,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
-	application.Queue.Stop()
+	// 先让 App 收尾：取消进行中的模型调用、把排队/运行中的任务标失败，再关队列。
+	// 只调 Queue.Stop 的话，缓冲里排队的任务会被一个个执行完，窗口迟迟关不掉。
+	application.Shutdown(5 * time.Second)
 	_ = os.Remove(runtimePath)
 	_, _ = st.DB.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 }

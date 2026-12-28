@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"docgraph/internal/ai"
@@ -38,12 +39,46 @@ type App struct {
 	Store *store.Store
 	Cfg   *config.Config
 	Queue *job.Queue
+
+	mu         sync.Mutex        // 保护 stopping
+	stopping   bool              // 进程正在退出：不再执行新任务
+	jobCtx     context.Context   // 所有任务共享的父 context，退出时统一取消
+	cancelJobs context.CancelFunc
 }
 
 func New(st *store.Store, cfg *config.Config) *App {
 	a := &App{Store: st, Cfg: cfg}
+	// 退出时先 cancel 这个 context：正在跑的模型调用会被立刻中断，进程不必等它超时
+	a.jobCtx, a.cancelJobs = context.WithCancel(context.Background())
 	a.Queue = job.New(2, 64, a.Run)
 	return a
+}
+
+// Shutdown 优雅退出：停止接收任务 → 取消进行中的调用 → 把排队/运行中的任务与文档标记为失败。
+// 这样下次启动不会看到「解析中」这类永远不动的状态。
+func (a *App) Shutdown(timeout time.Duration) {
+	a.mu.Lock()
+	if a.stopping {
+		a.mu.Unlock()
+		return
+	}
+	a.stopping = true
+	a.mu.Unlock()
+
+	a.cancelJobs()
+	if err := a.Store.FailActiveJobs("9002", "程序退出，任务已取消"); err != nil {
+		log.Printf("退出时清理任务失败: %v", err)
+	}
+	if ok := a.Queue.Stop(timeout); !ok {
+		log.Printf("worker 未在 %s 内退出，直接退出进程", timeout)
+	}
+}
+
+// isStopping 报告进程是否正在退出。
+func (a *App) isStopping() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.stopping
 }
 
 func (a *App) Run(t job.Task) {
@@ -54,6 +89,12 @@ func (a *App) Run(t job.Task) {
 			_ = a.Store.UpdateDocStatus(t.DocumentID, "failed", nil, nil, strPtr("任务异常终止"))
 		}
 	}()
+
+	// 已经在退出：队列里剩下的任务直接判失败，不再消耗模型调用与磁盘写入
+	if a.isStopping() {
+		_ = a.Store.FinishJob(t.JobID, "9002", "程序正在退出，任务未执行", 0)
+		return
+	}
 
 	switch t.Type {
 	case "parse":
@@ -161,13 +202,16 @@ func (a *App) runAnalyze(t job.Task) {
 	if err != nil {
 		msg := "模型未配置：" + err.Error() + "，请到设置页配置 DeepSeek API Key 或 Ollama"
 		_ = a.Store.FinishJob(t.JobID, "2001", msg, 0)
-		_ = a.Store.UpdateDocStatus(t.DocumentID, "parsed", nil, nil, strPtr(msg))
+		// 这里必须落 failed：落回 parsed 会让文档看起来「已解析、没失败」，
+		// 重试接口又只认 failed，用户点「重新分析」会一直被拒。
+		_ = a.Store.UpdateDocStatus(t.DocumentID, "failed", nil, nil, strPtr(msg))
 		return
 	}
 
 	_ = a.Store.UpdateDocStatus(t.DocumentID, "analyzing", nil, nil, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	// 挂在 jobCtx 上：进程退出时 cancel 会让模型调用立刻返回，不必等 20 分钟超时
+	ctx, cancel := context.WithTimeout(a.jobCtx, 20*time.Minute)
 	defer cancel()
 
 	pipe := &analyze.Pipeline{
@@ -183,8 +227,15 @@ func (a *App) runAnalyze(t job.Task) {
 	if err != nil {
 		code, msg := classifyAnalyzeError(err)
 		_ = a.Store.FinishJob(t.JobID, code, msg, 0)
-		_ = a.Store.UpdateDocStatus(t.DocumentID, "parsed", nil, nil, strPtr(msg))
+		// 失败一定要写 failed，前端才给「重试」入口，重试接口也才放行
+		_ = a.Store.UpdateDocStatus(t.DocumentID, "failed", nil, nil, strPtr(msg))
 		log.Printf("analyze failed doc=%d: %v", t.DocumentID, err)
+		return
+	}
+
+	// 长分析期间文档可能已被删除：先确认还在，避免写版本时撞外键
+	if _, err := a.Store.GetDocument(t.DocumentID); err != nil {
+		_ = a.Store.FinishJob(t.JobID, "1002", "文档已被删除", 0)
 		return
 	}
 
@@ -241,7 +292,7 @@ func (a *App) runAnalyze(t job.Task) {
 	}
 	if err := a.Store.CreateVersion(ver, string(body), rows); err != nil {
 		_ = a.Store.FinishJob(t.JobID, "9001", "版本入库失败: "+err.Error(), 0)
-		_ = a.Store.UpdateDocStatus(t.DocumentID, "parsed", nil, nil, strPtr("版本入库失败，可重试"))
+		_ = a.Store.UpdateDocStatus(t.DocumentID, "failed", nil, nil, strPtr("版本入库失败，可重试"))
 		return
 	}
 
@@ -249,7 +300,9 @@ func (a *App) runAnalyze(t job.Task) {
 	if doc.PageCount != nil {
 		pageCount = *doc.PageCount
 	}
-	_ = a.Store.UpdateDocStatus(t.DocumentID, "completed", &pageCount, &inputChars, nil)
+	// 只更新状态与页数：char_count 是解析阶段测出的正文字数，
+	// 分析阶段写回 ext.Doc.CharCount 会把真实字数覆盖成模型估的值（甚至 0）。
+	_ = a.Store.UpdateDocStatus(t.DocumentID, "completed", &pageCount, nil, nil)
 	_ = a.Store.FinishJob(t.JobID, "", "", 100)
 	log.Printf("analyze done doc=%d version=v%d nodes=%d diagrams=%d tokens=%d/%d",
 		t.DocumentID, ver.VersionNo, len(ext.Processes), len(rows), stats.PromptTokens, stats.CompletionTokens)
@@ -272,8 +325,10 @@ func classifyAnalyzeError(err error) (string, string) {
 
 func classifyParseError(err error) (string, string) {
 	switch {
+	case errors.Is(err, parser.ErrEmptyText):
+		return "1008", "文档正文为空：文件里没有任何可解析的文字（空文件或只有空白），请检查内容后重新上传"
 	case errors.Is(err, parser.ErrNoTextLayer):
-		return "1007", "未检测到文本层（疑似扫描件），V1.1 不支持 OCR"
+		return "1007", "未检测到文本层（疑似扫描件/图片型 PDF），V1.1 不支持 OCR，请上传文字版文档"
 	case errors.Is(err, parser.ErrUnsupported):
 		return "1006", "不支持的文档格式"
 	case errors.Is(err, os.ErrNotExist):
@@ -289,14 +344,31 @@ func (a *App) SubmitParse(docID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if !a.Queue.Submit(job.Task{JobID: jobID, DocumentID: docID, Type: "parse"}) {
-		_ = a.Store.FinishJob(jobID, "9001", "任务队列已满，请稍后重试", 0)
-		return jobID, errors.New("queue full")
-	}
-	return jobID, nil
+	return jobID, a.enqueue(jobID, docID, "parse")
 }
 
-// SubmitRetry 为失败文档重新创建任务。
+// SubmitReparse 重新解析：清空状态重跑解析任务（attempt 继续累加），
+// 解析成功后切片与字数都会按当前文件重算。
+func (a *App) SubmitReparse(docID int64) (int64, error) {
+	doc, err := a.Store.GetDocument(docID)
+	if err != nil {
+		return 0, err
+	}
+	if doc.Status == "parsing" || doc.Status == "analyzing" {
+		return 0, store.ErrActiveJob
+	}
+	if doc.Status == "uploaded" {
+		// 上传后还没解析过：这次也算首次解析
+		return a.SubmitParse(docID)
+	}
+	jobID, err := a.Store.CreateRetryJob(docID, "parse")
+	if err != nil {
+		return 0, err
+	}
+	return jobID, a.enqueue(jobID, docID, "parse")
+}
+
+// SubmitRetry 为失败文档按「有没有切片」自动选择重试解析还是重试分析。
 func (a *App) SubmitRetry(docID int64) (int64, error) {
 	jobType := "parse"
 	if n, _ := a.Store.CountChunks(docID); n > 0 {
@@ -306,11 +378,18 @@ func (a *App) SubmitRetry(docID int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if !a.Queue.Submit(job.Task{JobID: jobID, DocumentID: docID, Type: jobType}) {
-		_ = a.Store.FinishJob(jobID, "9001", "任务队列已满，请稍后重试", 0)
-		return jobID, errors.New("queue full")
+	return jobID, a.enqueue(jobID, docID, jobType)
+}
+
+// enqueue 把任务放进队列；入队失败（队列满/已关闭）时立刻把任务标失败，
+// 避免留下一条永远 queued 的记录让前端一直转圈。
+func (a *App) enqueue(jobID, docID int64, jobType string) error {
+	if a.Queue.Submit(job.Task{JobID: jobID, DocumentID: docID, Type: jobType}) {
+		return nil
 	}
-	return jobID, nil
+	_ = a.Store.FinishJob(jobID, "9001", "任务队列已满或程序正在退出，请稍后重试", 0)
+	_ = a.Store.UpdateDocStatus(docID, "failed", nil, nil, strPtr("任务未能入队，请重试"))
+	return errors.New("queue full")
 }
 
 // CheckModel 同步校验模型配置。
@@ -340,15 +419,13 @@ func (a *App) SubmitAnalyze(docID int64) (int64, error) {
 	if count == 0 {
 		return 0, ErrNoChunks
 	}
-	jobID, err := a.Store.CreateJob(docID, "analyze")
+	// 重新分析也走「重试任务」：attempt 会 1、2、3… 累计，
+	// 用 CreateJob 会让每次分析都是 attempt=1，看不出试了几次。
+	jobID, err := a.Store.CreateRetryJob(docID, "analyze")
 	if err != nil {
 		return 0, err
 	}
-	if !a.Queue.Submit(job.Task{JobID: jobID, DocumentID: docID, Type: "analyze"}) {
-		_ = a.Store.FinishJob(jobID, "9001", "任务队列已满，请稍后重试", 0)
-		return jobID, errors.New("queue full")
-	}
-	return jobID, nil
+	return jobID, a.enqueue(jobID, docID, "analyze")
 }
 
 func strPtr(s string) *string { return &s }

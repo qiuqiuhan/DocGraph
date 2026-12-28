@@ -5,11 +5,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -18,6 +21,36 @@ import (
 )
 
 var allowedExt = map[string]bool{"txt": true, "md": true, "docx": true, "pdf": true}
+
+// removeFile 删除物理文件：Windows 上文件可能被杀毒/索引短暂占用，
+// 失败时重试几次再放弃，避免留下永远对不上记录的孤儿文件。
+func removeFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	var err error
+	for i := 0; i < 4; i++ {
+		if err = os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if i == 0 {
+			// 先改个名：重命名只需目录权限，能立刻让原路径腾出来
+			_ = os.Rename(path, path+".deleted")
+			path += ".deleted"
+			continue
+		}
+		time.Sleep(time.Duration(i) * 120 * time.Millisecond)
+	}
+	return err
+}
+
+// countRunes 粗算文本字数：合法 UTF-8 按字符数，非 UTF-8（GBK 等）按字节数折半估。
+func countRunes(raw []byte) int {
+	if utf8.Valid(raw) {
+		return utf8.RuneCount(raw)
+	}
+	return len(raw) / 2
+}
 
 func sanitizeName(name string) string {
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
@@ -85,6 +118,19 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 		return
 	}
 
+	// txt/md 在落库前就能算出字数：超过上限当场拒绝，
+	// 不必等解析任务跑起来再失败，也不会在库里留下一条注定失败的记录。
+	if ext == "txt" || ext == "md" {
+		if raw, rerr := os.ReadFile(tmp.Name()); rerr == nil {
+			if n := countRunes(raw); n > app.MaxDocRunes {
+				os.Remove(tmp.Name())
+				fail(c, http.StatusRequestEntityTooLarge, CodeTooLarge,
+					"正文约 "+strconv.Itoa(n)+" 字，超过 "+strconv.Itoa(app.MaxDocRunes)+" 字上限，请按章节拆分后上传")
+				return
+			}
+		}
+	}
+
 	sha := hex.EncodeToString(hasher.Sum(nil))
 	existing, err := h.App.Store.FindDocumentBySHA(sha)
 	if err != nil {
@@ -93,11 +139,22 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 		return
 	}
 	if existing != nil {
-		os.Remove(tmp.Name())
-		failData(c, http.StatusConflict, CodeDuplicate, "该文件已上传过", gin.H{
-			"id": existing.ID, "file_name": existing.FileName,
-		})
-		return
+		// 只有「失败」的记录允许被同内容文件覆盖重传：
+		// 之前失败文档永远卡着这条 sha，用户改了文件内容也删不掉记录，只能先手动删。
+		if existing.Status != "failed" {
+			os.Remove(tmp.Name())
+			failData(c, http.StatusConflict, CodeDuplicate, "该文件已上传过", gin.H{
+				"id": existing.ID, "file_name": existing.FileName,
+			})
+			return
+		}
+		oldPath, derr := h.App.Store.DeleteDocument(existing.ID)
+		if derr != nil {
+			os.Remove(tmp.Name())
+			fail(c, http.StatusInternalServerError, CodeInternal, "清理上次失败记录失败："+derr.Error())
+			return
+		}
+		_ = removeFile(oldPath)
 	}
 
 	final := filepath.Join(h.App.Cfg.FilesDir, sha+"."+ext)
@@ -187,8 +244,11 @@ func (h *Handler) DeleteDocument(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
 		return
 	}
-	if path != "" {
-		_ = os.Remove(path)
+	// 文件删不掉要如实告诉用户（记录已删、文件还在），不要假装清理成功
+	if err := removeFile(path); err != nil {
+		log.Printf("删除源文件失败 path=%s err=%v", path, err)
+		ok(c, gin.H{"deleted": id, "warning": "记录已删除，但源文件暂时删不掉（可能被其他程序占用）：" + err.Error()})
+		return
 	}
 	ok(c, gin.H{"deleted": id})
 }
@@ -210,7 +270,7 @@ func (h *Handler) AnalyzeDocument(c *gin.Context) {
 		fail(c, http.StatusConflict, CodeActiveJob, "该文档已有正在运行的任务")
 		return
 	case errors.Is(err, app.ErrNoChunks):
-		fail(c, http.StatusConflict, CodeNoTextLayer, "该文档还没有解析切片，请先重新解析")
+		fail(c, http.StatusConflict, CodeNoTextLayer, "该文档还没有解析切片：请先在工作台「更多 → 重新解析」跑一次解析")
 		return
 	case errors.Is(err, store.ErrNotFound):
 		fail(c, http.StatusNotFound, CodeNotFound, "文档不存在")
@@ -237,8 +297,11 @@ func (h *Handler) RetryDocument(c *gin.Context) {
 		return
 	}
 	if doc.Status != "failed" {
-		fail(c, http.StatusConflict, CodeBadRequest, "只有失败状态可以重试")
-		return
+		// 兼容旧数据：状态没落 failed 但最新任务确实失败了，也允许重试
+		if last, _ := h.App.Store.LatestAnyJob(id); last == nil || last.Status != "failed" {
+			fail(c, http.StatusConflict, CodeBadRequest, "只有失败状态可以重试")
+			return
+		}
 	}
 	jobID, err := h.App.SubmitRetry(id)
 	if errors.Is(err, store.ErrActiveJob) {
@@ -246,6 +309,27 @@ func (h *Handler) RetryDocument(c *gin.Context) {
 		return
 	}
 	if err != nil {
+		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
+		return
+	}
+	ok(c, gin.H{"job_id": jobID})
+}
+
+// ReparseDocument 用当前保存的源文件重新解析（切分与字数都会重算）。
+func (h *Handler) ReparseDocument(c *gin.Context) {
+	id, okID := parseID(c, "id")
+	if !okID {
+		return
+	}
+	jobID, err := h.App.SubmitReparse(id)
+	switch {
+	case errors.Is(err, store.ErrActiveJob):
+		fail(c, http.StatusConflict, CodeActiveJob, "该文档已有正在运行的任务")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		fail(c, http.StatusNotFound, CodeNotFound, "文档不存在")
+		return
+	case err != nil:
 		fail(c, http.StatusInternalServerError, CodeInternal, err.Error())
 		return
 	}

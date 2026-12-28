@@ -36,11 +36,6 @@ func (s *Store) ReplaceChunks(docID int64, list []ChunkInput) error {
 		return err
 	}
 	defer ins.Close()
-	upd, err := tx.Prepare(`UPDATE document_chunks SET chunk_id = ? WHERE id = ?`)
-	if err != nil {
-		return err
-	}
-	defer upd.Close()
 
 	now := nowISO()
 	for _, c := range list {
@@ -48,16 +43,12 @@ func (s *Store) ReplaceChunks(docID int64, list []ChunkInput) error {
 		if c.PageNo > 0 {
 			page = c.PageNo
 		}
-		res, err := ins.Exec("", docID, c.OrderIndex, c.SectionTitle, c.SectionPath, c.Level, page,
-			c.CharStart, c.CharEnd, c.Content, now)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if _, err := upd.Exec(fmt.Sprintf("c-%06d", id), id); err != nil {
+		// chunk_id 由「文档 + 顺序」决定，不再用自增行号：
+		// 同一份文件重新解析时 ID 不变，旧版本里引用的原文依据才不会集体失效。
+		// 带上 document_id 是为了满足 chunk_id 全表唯一（不同文档的顺序号会重复）。
+		chunkID := fmt.Sprintf("c-%d-%06d", docID, c.OrderIndex)
+		if _, err := ins.Exec(chunkID, docID, c.OrderIndex, c.SectionTitle, c.SectionPath, c.Level, page,
+			c.CharStart, c.CharEnd, c.Content, now); err != nil {
 			return err
 		}
 	}

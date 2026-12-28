@@ -192,6 +192,8 @@ func featureTree(e *analyze.Extraction) (Diagram, string) {
 
 	nodeMap := map[string]string{}
 	present := map[string]bool{}
+	// 根节点代表整份文档：把它也映射进 nodeMap，前端点根框时才查得到业务对象（DOC）
+	nodeMap[rootID] = "DOC"
 	for _, f := range features {
 		mid := mermaidID(f.ID)
 		nodeMap[mid] = f.ID
@@ -241,16 +243,16 @@ func stateDiagram(sm analyze.StateMachine) Diagram {
 		fmt.Fprintf(&b, "  [*] --> %s\n", mermaidID(initial.ID))
 	}
 	for _, tr := range sm.Transitions {
-		label := escapeLabel(tr.Event)
-		if strings.TrimSpace(tr.Event) == "" {
+		label := strings.TrimSpace(tr.Event)
+		if label == "" {
 			label = "触发"
-		} else {
-			r := []rune(label)
-			if len(r) > 16 {
-				label = string(r[:16]) + "…"
-			}
 		}
-		fmt.Fprintf(&b, "  %s --> %s : %s\n", mermaidID(tr.From), mermaidID(tr.To), label)
+		// 守卫条件（guard）是「什么条件下才允许这次迁移」的关键信息，
+		// 之前只在结构化数据里、图上看不到；这里拼到边标签上：事件 [守卫]
+		if g := strings.TrimSpace(tr.Guard); g != "" {
+			label += " [" + g + "]"
+		}
+		fmt.Fprintf(&b, "  %s --> %s : %s\n", mermaidID(tr.From), mermaidID(tr.To), escapeLabel(label))
 	}
 	for _, st := range sm.States {
 		if st.IsFinal {

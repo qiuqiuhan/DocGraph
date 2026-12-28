@@ -149,11 +149,20 @@ func (p *Pipeline) askJSON(ctx context.Context, label, system, user string, maxT
 		res, err := p.Client.Chat(ctx, system, cur, maxTokens)
 		if err != nil {
 			lastErr = err
+			// 程序正在退出时不再重试：否则 Shutdown 会被退避等待拖住好几秒
+			if ctx.Err() != nil {
+				return fmt.Errorf("%s阶段已取消: %w", label, ctx.Err())
+			}
 			if !retryable(err) || attempt == 3 {
 				return fmt.Errorf("%s阶段失败: %w", label, err)
 			}
 			p.logf("%s阶段第 %d 次调用失败，重试: %v", label, attempt, err)
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			// 退避等待也要能被退出打断
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%s阶段已取消: %w", label, ctx.Err())
+			case <-time.After(time.Duration(attempt) * 2 * time.Second):
+			}
 			continue
 		}
 		stats.PromptTokens += res.PromptTokens

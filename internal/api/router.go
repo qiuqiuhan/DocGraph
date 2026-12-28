@@ -38,6 +38,7 @@ func NewRouter(h *Handler, webFS fs.FS) *gin.Engine {
 	g.DELETE("/documents/:id", h.DeleteDocument)
 	g.POST("/documents/:id/analyze", h.AnalyzeDocument)
 	g.POST("/documents/:id/retry", h.RetryDocument)
+	g.POST("/documents/:id/reparse", h.ReparseDocument)
 	g.GET("/documents/:id/jobs", h.ListJobs)
 	g.GET("/documents/:id/versions", h.ListVersions)
 	g.GET("/documents/:id/chunks", h.GetChunks)
@@ -45,6 +46,7 @@ func NewRouter(h *Handler, webFS fs.FS) *gin.Engine {
 	g.GET("/versions/:vid", h.GetVersion)
 	g.POST("/versions/:vid/current", h.SetCurrentVersion)
 	g.PUT("/versions/:vid", h.SaveVersion)
+	g.DELETE("/versions/:vid", h.DeleteVersion)
 	g.PATCH("/versions/:vid/diagrams/:did", h.UpdateDiagram)
 	g.GET("/versions/:vid/export", h.ExportVersion)
 
