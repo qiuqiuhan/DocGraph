@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
-import type { Doc, VersionMeta } from '../types'
+import type { Doc } from '../types'
 
 const STATUS_LABEL: Record<string, string> = {
   uploaded: '待解析',
@@ -15,22 +15,6 @@ const ACTIVE = new Set(['parsing', 'analyzing'])
 
 // 文档表默认只展示最近 3 份，其余折叠在「更多」之后
 const VISIBLE_LIMIT = 3
-
-type Counts = {
-  roles: number
-  features: number
-  processes: number
-  states: number
-  fields: number
-  issues: number
-}
-
-type Recent = {
-  doc: Doc
-  version: VersionMeta
-  counts: Counts
-  summary: string
-}
 
 function fmtSize(n: number) {
   if (n < 1024) return `${n} B`
@@ -52,12 +36,6 @@ function fmtTime(iso: string) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-function fmtDuration(ms: number) {
-  const s = Math.max(1, Math.round(ms / 1000))
-  if (s < 60) return `${s} 秒`
-  return `${Math.floor(s / 60)} 分 ${s % 60} 秒`
-}
-
 function extOf(d: Doc) {
   return String(d.ext || '').replace(/^\./, '').toLowerCase()
 }
@@ -69,7 +47,6 @@ export default function Documents() {
   const [notice, setNotice] = useState('')
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const [recent, setRecent] = useState<Recent | null>(null)
   const [expanded, setExpanded] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -88,49 +65,6 @@ export default function Documents() {
   useEffect(() => {
     load()
   }, [load])
-
-  // 最近一次分析：取最近完成的文档，读当前版本的六类要素数量
-  useEffect(() => {
-    const target = docs
-      .filter((d) => d.status === 'completed')
-      .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0]
-    if (!target) {
-      setRecent(null)
-      return
-    }
-    let cancelled = false
-    ;(async () => {
-      try {
-        const vs = await api.versions(target.id)
-        const version =
-          vs.items.find((v) => v.is_current) ??
-          [...vs.items].sort((a, b) => b.version_no - a.version_no)[0]
-        if (!version) return
-        const detail = await api.version(version.id)
-        const parsed = JSON.parse(detail.extraction || '{}')
-        const count = (key: string) => (Array.isArray(parsed?.[key]) ? parsed[key].length : 0)
-        if (cancelled) return
-        setRecent({
-          doc: target,
-          version,
-          counts: {
-            roles: count('roles'),
-            features: count('features'),
-            processes: count('processes'),
-            states: count('states'),
-            fields: count('fields'),
-            issues: count('issues'),
-          },
-          summary: typeof parsed?.doc?.summary === 'string' ? parsed.doc.summary : '',
-        })
-      } catch {
-        if (!cancelled) setRecent(null)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [docs])
 
   // 有运行中的任务时轮询
   useEffect(() => {
@@ -184,10 +118,19 @@ export default function Documents() {
 
   const done = docs.filter((d) => d.status === 'completed').length
   const running = docs.filter((d) => ACTIVE.has(d.status)).length
+  const rest = Math.max(0, docs.length - done - running)
   const totalChars = docs.reduce((s, d) => s + (d.char_count || 0), 0)
   const latestTime = docs.reduce((m, d) => (String(d.updated_at || '') > m ? String(d.updated_at) : m), '')
   const shown = expanded ? docs : docs.slice(0, VISIBLE_LIMIT)
   const restCount = Math.max(0, docs.length - VISIBLE_LIMIT)
+
+  // 环形图：已完成 / 处理中 / 未完成 三段；没有文档时是一整圈灰
+  const slice = (n: number) => (docs.length ? (n / docs.length) * 100 : 0)
+  const cutA = slice(done)
+  const cutB = cutA + slice(running)
+  const ring = docs.length
+    ? `conic-gradient(var(--c-done) 0 ${cutA}%, var(--c-run) ${cutA}% ${cutB}%, var(--c-rest) ${cutB}% 100%)`
+    : 'conic-gradient(var(--c-rest) 0 100%)'
 
   return (
     <div className="page doc-page">
@@ -254,22 +197,38 @@ export default function Documents() {
           <span className="dz-hint">或点击选择文件 · 支持 .txt / .md / .docx / 文字版 .pdf，单文件 ≤ 20MB</span>
         </div>
 
-        <div className="stats">
-          <div className="stat">
-            <span className="stat-k">文档</span>
-            <span className="stat-v">{docs.length}</span>
+        <div className="doc-chart">
+          <div
+            className="dc-ring"
+            style={{ background: ring }}
+            role="img"
+            aria-label={`共 ${docs.length} 份文档，已完成 ${done} 份，处理中 ${running} 份，未完成 ${rest} 份`}
+          >
+            <div className="dc-hole">
+              <strong>{docs.length}</strong>
+              <span>份文档</span>
+            </div>
           </div>
-          <div className="stat">
-            <span className="stat-k">已完成分析</span>
-            <span className="stat-v">{done}</span>
-          </div>
-          <div className="stat">
-            <span className="stat-k">处理中</span>
-            <span className="stat-v">{running}</span>
-          </div>
-          <div className="stat">
-            <span className="stat-k">正文合计</span>
-            <span className="stat-v">{fmtChars(totalChars)}</span>
+          <div className="dc-legend">
+            <div className="dc-row">
+              <i className="dc-dot done" />
+              <span>已完成分析</span>
+              <b>{done}</b>
+            </div>
+            <div className="dc-row">
+              <i className="dc-dot run" />
+              <span>处理中</span>
+              <b>{running}</b>
+            </div>
+            <div className="dc-row">
+              <i className="dc-dot rest" />
+              <span>未完成</span>
+              <b>{rest}</b>
+            </div>
+            <div className="dc-total">
+              <span>正文合计</span>
+              <b>{fmtChars(totalChars)}</b>
+            </div>
           </div>
         </div>
       </div>
@@ -378,61 +337,6 @@ export default function Documents() {
             </tbody>
           </table>
         </div>
-      )}
-
-      {recent && (
-        <section className="card recent-card">
-          <div className="recent-head">
-            <div className="recent-title">
-              <span className="kicker">最近分析</span>
-              <h2 title={recent.doc.file_name}>{recent.doc.file_name}</h2>
-              <p className="recent-meta">
-                v{recent.version.version_no}
-                {recent.version.is_current ? ' · 当前版本' : ' · 历史版本'}
-                {recent.version.provider ? ` · ${recent.version.provider}` : ''}
-                {recent.version.model_name ? ` / ${recent.version.model_name}` : ''}
-                {` · ${fmtTime(recent.version.created_at)}`}
-              </p>
-            </div>
-            <button
-              className="btn"
-              onClick={() => (window.location.hash = `#/doc/${recent.doc.id}`)}
-            >
-              打开工作台 →
-            </button>
-          </div>
-
-          {recent.summary && <p className="recent-summary">{recent.summary}</p>}
-
-          <div className="an-grid">
-            {(
-              [
-                ['角色', recent.counts.roles],
-                ['功能', recent.counts.features],
-                ['流程', recent.counts.processes],
-                ['状态机', recent.counts.states],
-                ['字段', recent.counts.fields],
-                ['疑点', recent.counts.issues],
-              ] as [string, number][]
-            ).map(([label, value]) => (
-              <div className="an-item" key={label}>
-                <span className="an-k">{label}</span>
-                <span className="an-v">{value}</span>
-              </div>
-            ))}
-          </div>
-
-          <div className="recent-foot">
-            <span>模型 {recent.version.model_name || recent.version.provider || '—'}</span>
-            {recent.version.elapsed_ms ? <span>耗时 {fmtDuration(recent.version.elapsed_ms)}</span> : null}
-            {recent.version.prompt_tokens ? (
-              <span>
-                tokens {recent.version.prompt_tokens} / {recent.version.completion_tokens ?? 0}
-              </span>
-            ) : null}
-            <span>正文 {fmtChars(recent.doc.char_count)}</span>
-          </div>
-        </section>
       )}
 
       {docs.some((d) => d.status === 'failed') && (
