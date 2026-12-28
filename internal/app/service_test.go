@@ -37,7 +37,7 @@ func TestShutdownCancelsRunningAnalyze(t *testing.T) {
 	if err := st.SetSettings(map[string]string{
 		store.KeyProvider:        "deepseek",
 		store.KeyDeepSeekBaseURL: srv.URL,
-		store.KeyDeepSeekAPIKey:  "sk-test",
+		store.KeyDeepSeekAPIKey:  "test-key-not-real",
 		store.KeyDeepSeekModel:   "stub",
 	}); err != nil {
 		t.Fatalf("写设置失败: %v", err)

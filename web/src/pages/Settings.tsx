@@ -435,7 +435,7 @@ export default function Settings() {
                         type={showKey ? 'text' : 'password'}
                         value={deepseekKey}
                         onChange={(e) => setDeepseekKey(e.target.value)}
-                        placeholder={keySet ? '已保存，留空掩码即不修改' : preset === 'custom' ? '可留空（网关不校验时）' : 'sk-...'}
+                        placeholder={keySet ? '已保存，留空掩码即不修改' : preset === 'custom' ? '可留空（网关不校验时）' : '粘贴你的密钥'}
                         autoComplete="off"
                         spellCheck={false}
                       />
