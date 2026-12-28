@@ -24,6 +24,14 @@
 
 Go 1.27 + Gin + SQLite（modernc.org/sqlite，纯 Go 无 cgo） · React 18 + TypeScript + Vite · 前端产物用 `go:embed` 打进单个 exe。
 
+桌面窗口用 Microsoft Edge WebView2（`github.com/jchv/go-webview2` 纯 Go 调 COM，不需要 cgo）；`WebView2Loader.dll` 由 `go-winloader` 从 exe 内存加载，不额外分发 DLL，系统没装运行时则自动回退默认浏览器。
+
+## 下载
+
+不想自己编译就用安装包：**[DocGraph-Setup-1.1.0.exe](https://github.com/qiuqiuhan/DocGraph/releases/latest)**（约 10 MB）
+
+免管理员安装到当前用户目录；首次启动开的是一个原生窗口（内置 WebView2），不是浏览器标签页，关掉窗口即退出程序。安装包只含程序本体、使用说明和一份示例文档，不含任何用户数据；文档、切片与分析结果都在首次运行时生成在程序目录的 `data` 下。
+
 ## 快速开始
 
 ```powershell
@@ -32,15 +40,17 @@ cd web
 npm install --registry=https://registry.npmmirror.com
 npm run build
 
-# 2. 后端
+# 2. 后端（-H windowsgui 去掉控制台窗口，界面走内置 WebView2 窗口）
 cd ..
-go build -o bin\docgraph.exe .\cmd\docgraph
+go build -ldflags "-H windowsgui" -o bin\docgraph.exe .\cmd\docgraph
 
 # 3. 运行
 .\bin\docgraph.exe
 ```
 
-启动后在 8765–8795 之间挑一个空闲端口并打开浏览器。`-no-browser` 不自动开浏览器，`-port 8799` 指定端口。
+双击后直接弹出程序自己的窗口，关掉窗口即退出。`-browser` 改用系统浏览器打开，`-no-browser` 只跑服务不开界面，`-port 8799` 指定端口。
+
+要出安装包：`pwsh -File installer\build.ps1`（前端构建 → 编译 → 生成图标 → Inno Setup 出 `dist\DocGraph-Setup-<版本>.exe`）。
 
 ## 配置模型
 
@@ -56,6 +66,7 @@ go build -o bin\docgraph.exe .\cmd\docgraph
 data/docgraph.db      SQLite（WAL）
 data/files/           原始文档，按内容哈希命名
 data/logs/            运行日志
+data/webview2/        界面缓存（可删，启动自动重建）
 data/runtime.json     端口与进程信息，退出时删除
 ```
 
@@ -65,7 +76,7 @@ data/runtime.json     端口与进程信息，退出时删除
 - DOCX 不产出页码（页码是渲染期计算的），溯源用章节路径 + 字符偏移。
 - 表格被平铺为段落，不还原行列结构。
 - 单文件 ≤ 20MB、PDF ≤ 300 页、正文 ≤ 5 万字，超出请按章节拆分。
-- 没有系统托盘：关掉浏览器标签页后进程仍在后台，退出需在任务管理器结束进程（再次双击 exe 会复用已有实例并打开页面）。
+- 没有系统托盘：内置窗口模式下关窗口即退出；用 `-browser` 模式时进程留在后台，只能去任务管理器结束（再次双击会复用已有实例并打开页面）。
 - 节点位置由 Mermaid 自动布局，暂不支持拖拽排版。
 
 ## 文档
