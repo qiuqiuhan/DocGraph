@@ -108,7 +108,7 @@ data/runtime.json     端口与进程信息，退出时删除
 
 - 文档、切片、分析结果、API Key 全部落在 exe 同目录 `data/` 下，不上传任何第三方服务（仅把待分析文本切片发给配置的模型服务）。
 - DeepSeek API Key 以 Windows DPAPI 加密后写入 SQLite（`dpapi:` 前缀密文），密文与当前 Windows 用户绑定，拷贝 `docgraph.db` 到别的账户/机器无法解密；加密完成后会做一次 WAL checkpoint + VACUUM 清理历史明文页。
-- 前端只显示掩码（`sk-****`），保存时回填掩码视为「不修改」。
+- 前端只显示掩码（形如 `sk-****`，只回显末 4 位），保存时回填掩码视为「不修改」。
 
 ## 已知限制
 
