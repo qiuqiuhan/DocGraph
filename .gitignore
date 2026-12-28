@@ -9,6 +9,18 @@ web/dist/
 # 运行期数据
 data/
 bin/data/
+*.db
+*.db-wal
+*.db-shm
+
+# 密钥与本地配置：任何 .env 变体都不进仓库
+.env
+.env.*
+*.pem
+*.key
+
+# 截图与临时产物
+.shots/
 
 # 编辑器
 .idea/
