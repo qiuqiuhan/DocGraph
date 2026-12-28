@@ -311,31 +311,41 @@ export default function Documents() {
                   </td>
                 </tr>
               ))}
-              {restCount > 0 && (
-                <tr className="more-row">
-                  <td colSpan={6}>
-                    <button
-                      type="button"
-                      className="more-btn"
-                      aria-expanded={expanded}
-                      onClick={() => setExpanded((v) => !v)}
-                    >
-                      {expanded ? `收起，只看最近 ${VISIBLE_LIMIT} 份` : `更多 ${restCount} 份`}
-                      <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                        <path
-                          d="M2.5 4.5 6 8l3.5-3.5"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </button>
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
+          {/* 卡片底部常驻一条操作栏：还有没展开的文档就给「查看全部文档」，全都在列表里就给上传入口 */}
+          <div className="table-foot">
+            <span>
+              {restCount > 0
+                ? expanded
+                  ? `已展开全部 ${docs.length} 份文档`
+                  : `共 ${docs.length} 份文档，当前显示最近 ${VISIBLE_LIMIT} 份`
+                : `共 ${docs.length} 份文档，已全部显示`}
+            </span>
+            {restCount > 0 ? (
+              <button
+                type="button"
+                className="foot-action"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? `收起，只看最近 ${VISIBLE_LIMIT} 份` : `查看全部文档（${docs.length}）`}
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d={expanded ? 'M2.5 7.5 6 4l3.5 3.5' : 'M2.5 4.5 6 8l3.5-3.5'}
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            ) : (
+              <button type="button" className="foot-action" onClick={() => fileRef.current?.click()}>
+                ＋ 上传新文档
+              </button>
+            )}
+          </div>
         </div>
       )}
 

@@ -803,6 +803,8 @@ select:focus-visible,
 }
 
 .table-card {
+  display: flex;
+  flex-direction: column;
   padding: 0;
   overflow: hidden;
 }
@@ -879,45 +881,46 @@ select:focus-visible,
   text-align: center;
 }
 
-/* 表格底部折叠行：默认展示最近 N 份，其余点「更多」展开 */
-.doc-table tbody tr.more-row:hover td {
-  background: transparent;
-}
-
-.more-row td {
-  padding: 0;
-  border-bottom: none;
-}
-
-.more-btn {
+/* 表格卡底部操作栏：贴在卡片底边，左边说清现在显示了多少，右边是「查看全部文档」/上传 */
+.table-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: auto;
+  padding: 13px 20px;
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+
+.foot-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
   background: transparent;
   color: var(--primary);
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, transform 0.12s ease;
 }
 
-.more-btn:hover {
-  background: var(--hover);
+.foot-action:hover {
+  background: var(--primary-soft);
 }
 
-.more-btn svg {
+.foot-action:active {
+  transform: scale(0.97);
+}
+
+.foot-action svg {
   transition: transform 0.18s ease;
-}
-
-.more-btn[aria-expanded='true'] svg {
-  transform: rotate(180deg);
 }
 
 .ops {
@@ -3244,5 +3247,6 @@ select:focus {
     max-width: 90vw;
   }
 }
+
 
 
